@@ -1,0 +1,34 @@
+# Virtual Viewport settings for a test run on macOS (not tested on a Mac yet).
+# Run from the virtual-viewport folder:
+#   python3 -m vviewport -c deploy/config.mac.toml run
+# Fill in the four values marked FILL IN. Find them with:
+#   ipconfig getifaddr en0              (Wi-Fi IP; try en1 if this is empty)
+#   ifconfig en0 | grep ether           (Wi-Fi MAC)
+#   system_profiler SPDisplaysDataType | grep Resolution   (screen size)
+# The code reads Linux-only files for the IP, MAC and screen size, so on a Mac
+# they must be set here. Without a MAC it uses a dummy one.
+
+mode = "adopt"
+state_dir = ".vviewport-state"   # made inside the folder you run it from
+log_level = "DEBUG"           # more detail for a first test
+
+[device]
+interface = "en0"             # Wi-Fi on most Macs. Use the interface you set the IP from.
+ip = "192.168.1.50"           # FILL IN: the Mac's LAN IP
+mac = "AA:BB:CC:DD:EE:FF"     # FILL IN: the MAC of that interface
+
+[controller]
+host = "192.168.1.1"          # FILL IN: your UniFi console IP. Only it may adopt this Mac.
+
+[display]
+backend = "mpv"               # "log" = no video, only log what would play
+width = 1920                  # FILL IN: screen width in points (the "looks like" size)
+height = 1080                 # FILL IN: screen height
+quality = "auto"
+decode_budget = 248832000     # 4x the Pi 3 limit. Apple silicon has headroom.
+max_stream_pixels = 0         # no size limit on a Mac
+h265 = "hardware"             # Macs decode H.265 in hardware
+hwdec = "videotoolbox"
+show_names = true
+gap = 2
+mpv_args = ["--vo=gpu"]

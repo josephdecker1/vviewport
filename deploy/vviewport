@@ -1,0 +1,3 @@
+#!/bin/sh
+# Command line helper: vviewport status | probe | forget-pin | reset
+PYTHONPATH=/opt/vviewport exec python3 -m vviewport "$@"

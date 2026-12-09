@@ -1,0 +1,8 @@
+#!/bin/sh
+# Started by xinit from vviewport.service. Blank black screen, no screen saver, then the agent.
+xset s off 2>/dev/null
+xset s noblank 2>/dev/null
+xset -dpms 2>/dev/null
+xsetroot -solid black 2>/dev/null
+export PYTHONPATH=/opt/vviewport
+exec python3 -m vviewport -c /etc/vviewport/config.toml run

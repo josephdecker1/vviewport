@@ -1,0 +1,16 @@
+vviewport: virtual UniFi Protect Viewport
+
+Protocol facts (message names, field names, header names, port numbers, discovery field order and
+the two captured discovery frames used as test data in tests/test_discovery.py) come from the
+written specification in Silvenga/unifi-viewport-sdk (https://github.com/Silvenga/unifi-viewport-sdk,
+spec/*.md). That project's code is AGPL-3.0. None of its code is copied here.
+
+The connection approach (aiohttp WebSocket client with a self-signed client certificate and a
+pinned controller certificate, discovery responder, unicast announce option) follows
+seeARMS/keystone (https://github.com/seeARMS/keystone), Apache License 2.0.
+
+The fallback mode uses Protect API paths documented by hjdhjd/unifi-protect
+(https://github.com/hjdhjd/unifi-protect), ISC license. No code copied.
+
+UniFi, UniFi Protect and Viewport are trademarks of Ubiquiti Inc. This project is not made or
+endorsed by Ubiquiti.

@@ -1,0 +1,179 @@
+# vviewport: a virtual UniFi Protect Viewport
+
+vviewport makes a Raspberry Pi (or any small Linux box with a screen) act like a UniFi Protect
+Viewport (UP-Viewport). Protect finds it, you press Adopt, and it shows the live view you assign
+to it in Protect on the attached screen.
+
+**Status: not yet tested against a real Protect console.** Every part works against a fake
+Protect that I built from public captures of a real Viewport. The first real test is on your
+network. The test plan is below.
+
+If adoption does not work, there is a fallback mode (`mode = "api"`) that does not need adoption.
+It logs in with a local Protect user and shows one live view.
+
+## How it works
+
+A real Viewport is an Android box. Protect talks to it in four ways. vviewport does all four.
+
+| Step | Real Viewport | vviewport |
+|---|---|---|
+| 1. Discovery | Answers Protect's UDP 10001 query with a list of fields (MAC, IP, firmware, model "UP Viewport", system ID 0xe980, and more) | Sends the same answer. The bytes match two answers captured from a real Viewport, field for field. |
+| 2. Adoption | Runs HTTPS on port 8080. Protect calls `POST /api/adopt` with a token and its own address. | Same endpoint, same default logins (`ubnt`/`ubnt` and `ui`/`ui`), same "Success" answer. |
+| 3. Control | Opens a WebSocket to Protect on port 7442 (protocol "ucp4"). Protect sends the live view (`configure`). | Same connection, same headers and binary message format. Answers `getInfo`, `networkStatus`, `changeUserPassword`, `configure`, `enableUpdatesChannel`, and asks `getConsoleInfo`. |
+| 4. Video | Asks `getStreamAlias` for each camera, then pulls the stream from Protect. | Asks the same, then plays the RTSP address Protect gives back (`rtsp://console:7447/...`) with mpv. |
+
+A second WebSocket (protocol "updates") carries camera changes, such as motion. vviewport uses
+it to switch tiles that cycle on motion.
+
+The screen is a bare X server with one mpv window per tile. The 16 layouts are the fixed
+Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
+
+### Where the protocol facts come from
+
+- [Silvenga/unifi-viewport-sdk](https://github.com/Silvenga/unifi-viewport-sdk): a written spec
+  made from network captures between a real Viewport (firmware 1.4.33) and a UNVR (Protect
+  7.1.83), plus the decompiled Viewport app. Their own emulator only covers discovery and
+  `/api/adopt`. Nobody had built the control channel or video part before.
+- [seeARMS/keystone](https://github.com/seeARMS/keystone): a working emulator of a different
+  Protect device (AI Key) that uses the same message format against Protect 7.3 and 7.4. I used
+  its connection approach.
+- [hjdhjd/unifi-protect](https://github.com/hjdhjd/unifi-protect): the Protect API used by the
+  fallback mode.
+
+## What is checked and what is a guess
+
+| Item | Status |
+|---|---|
+| Discovery answer | Checked. Byte-exact against two frames captured from a real Viewport (before and after adoption). |
+| Adoption API and logins | From the spec. Checked against the fake Protect. |
+| Control channel headers and messages | From the spec. Checked against the fake Protect. |
+| Runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
+| mpv tile windows and control | Checked on a virtual X screen with mpv 0.37. Bookworm has mpv 0.35. Not run on a Pi. |
+| When the device counts itself as adopted | **Guess.** vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. If Protect wants this earlier or later, adoption may loop. |
+| Asking for Medium or Low streams (channel 1 or 2) | **Partly a guess.** The decompiled app does it, but the captures only show channel 0. If Protect refuses, vviewport falls back to channel 0. |
+| Playing the RTSP address from `getStreamAlias` | **Guess.** Protect returns it, but the real Viewport plays the other address (a Ubiquiti format over WebSocket). RTSP on port 7447 may need RTSP turned on for the camera. Not known. |
+| Layout 15 shape | **Guess** from a drawing in the spec. The other 15 are clear. |
+| Motion cycling | **Guess** at the rule. A tile with "cycle on motion" moves to the camera that had motion, then stays at least 3 seconds. |
+| Protect accepts a MAC that is not Ubiquiti's | **Unknown.** vviewport uses the Pi's own MAC. Keystone uses made-up MACs and Protect accepts them for its device. |
+| Protect firmware updates | Ignored. Protect may keep showing an update for this device. Do not press it; nothing happens. |
+| Different VLANs | Not supported for discovery. Keep the Pi on the same network as the console. `controller.announce_port` is an untested option copied from Keystone. |
+
+## Raspberry Pi 3 limits
+
+- The Pi 3 hardware decoder does H.264 only, up to 1920x1088, about one 1080p30 stream in total.
+  It has no H.265 decoder. Set H.265 cameras to H.264 in Protect, or they stay blank
+  (`h265 = "skip"`).
+- vviewport adds up the size times frame rate of every tile (the "decode budget", default
+  1920x1080x30). Tiles over budget drop to a lower stream, then go blank. With 640x360 30 fps
+  Low streams, about 9 tiles fit. A 16-tile layout shows 9 and leaves 7 blank. Raise
+  `decode_budget` if your Pi copes, or use a Pi 4 or 5.
+- Each mpv window takes about 40 to 60 MB of RAM. Nine tiles fit in 1 GB, but not with much to spare.
+- These numbers are estimates. The test plan has you check them.
+
+On a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
+`decode_budget`, and the right `hwdec` (see the example config).
+
+## Install on a Raspberry Pi 3
+
+1. Flash **Raspberry Pi OS Lite (64-bit), Bookworm** with Raspberry Pi Imager. Turn on SSH in the
+   Imager settings.
+2. Connect the Pi by **Ethernet** to the same network (VLAN) as your Protect console. Connect the
+   screen by HDMI before power-on.
+3. Copy this folder to the Pi and install:
+   ```sh
+   scp -r virtual-viewport pi@<pi-ip>:
+   ssh pi@<pi-ip>
+   cd virtual-viewport
+   sudo sh deploy/install.sh
+   ```
+   The script installs `python3-aiohttp`, `python3-cryptography`, `mpv`, `xserver-xorg`,
+   `xinit` and `x11-xserver-utils` from the Pi OS repositories, adds a `vviewport` system user,
+   copies the code to `/opt/vviewport`, writes `/etc/X11/Xwrapper.config` (so the service user can
+   start X; a copy of any old file is kept), turns off the login prompt on the HDMI screen, and
+   enables the service.
+4. Edit `/etc/vviewport/config.toml`. Set `[controller] host` to your console's IP, so that only
+   your console can adopt the Pi.
+5. `sudo systemctl start vviewport` and watch `journalctl -u vviewport -f`.
+
+## Test plan for your network
+
+Run these in order and stop at the first step that fails. Send me the output it asks for.
+
+1. **Service starts.** `journalctl -u vviewport -b` shows "Discovery listening on UDP 10001",
+   "Management API listening", and "Not adopted yet". The screen goes black.
+2. **Discovery.** From any Linux or Mac machine on the same network, with this folder:
+   `python3 -m vviewport probe` (needs Python 3.11 or later; or run `vviewport probe` on the Pi itself). The Pi shows up with platform
+   "UP Viewport" and `is_default 00000001`. Your real UniFi devices may also answer.
+3. **Protect sees it.** In Protect, open UniFi Devices. A "UP Viewport" with the Pi's MAC should
+   show as ready to adopt within a minute. If it does not, send me `vviewport status` and the
+   journal.
+4. **Adopt.** Press Adopt. The journal should show, in order: "Adoption request from
+   <console>", "Connecting to wss://<console>:7442/", "Connected to Protect", "Adopted by
+   <console name>", "Live view: layout N". Protect should show the device as online.
+   If it hangs at "Adopting" or loops, send me the last 200 lines:
+   `journalctl -u vviewport -b --no-pager | tail -200`.
+5. **Live view.** In Protect, assign a live view to the Viewport. The screen shows the tiles and
+   camera names within a few seconds. The journal lists each tile and the stream it picked.
+6. **Changes.** Change the assigned live view, then the layout. The screen should follow without a
+   restart. Put two cameras in one slot with "cycle by time" and check they rotate.
+7. **Restart.** `sudo systemctl restart vviewport`. The Pi should reconnect by itself, without a new
+   adoption, and show the same live view.
+8. **Pi 3 load.** Open a 4-tile and a 9-tile live view. Run `vcgencmd measure_temp` and `top`.
+   Tell me if video stutters or freezes, and the layout and camera models.
+9. **Remove.** In Protect, remove the device. Then
+   `sudo systemctl stop vviewport && sudo -u vviewport vviewport reset && sudo systemctl start vviewport`.
+   It should show as ready to adopt again.
+
+The journal shows your console's name and IP. It does not show passwords or the adoption token.
+
+### If the video stays black
+
+Protect may only serve RTSP on 7447 for streams that have RTSP turned on. In Protect, open each
+camera, Settings, Advanced, and turn on RTSP for the Medium and Low streams. Then restart the
+service. If that fixes it, tell me, because it settles one of the guesses above.
+
+## Fallback: show a live view without adoption
+
+Use this if adoption fails and you want a working screen now.
+
+1. In Protect (UniFi OS), add a local user with view-only access to Protect. Do not turn on
+   two-factor sign-in for this user.
+2. Turn on RTSP for the Medium and Low streams of each camera in the live view.
+3. Put the password in a file: `sudo sh -c 'printf "%s" "PASSWORD" > /etc/vviewport/password'`,
+   then `sudo chown vviewport /etc/vviewport/password && sudo chmod 600 /etc/vviewport/password`.
+4. In `/etc/vviewport/config.toml` set `mode = "api"` and fill in `[api]` (`host`, `username`,
+   `password_file`, and `liveview` if you do not want that user's default view).
+5. `sudo systemctl restart vviewport`. It checks for live view changes every 60 seconds.
+
+Protect does not list the Pi as a Viewport in this mode, and you change the live view by editing
+it in Protect, not by assigning it to the device.
+
+## Security notes
+
+- Before adoption, anyone on the network can call the Pi's port 8080 with the default logins and
+  adopt it. That is how a real Viewport works too. Set `[controller] host` to stop it.
+- After adoption, Protect sets a new password, which is stored hashed.
+- vviewport trusts Protect's certificate on first connect and then requires the same one. If you
+  replace the console, run `sudo -u vviewport vviewport forget-pin` and restart.
+- "Reboot" and "factory reset" from Protect restart the service. They do not reboot the Pi.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `vviewport/discovery.py` | UDP 10001 discovery answer |
+| `vviewport/mgmt.py` | HTTPS API on port 8080 (`/api/adopt` and the rest) |
+| `vviewport/control.py` | The two WebSocket channels to Protect |
+| `vviewport/ucp4.py` | The binary message format |
+| `vviewport/layouts.py` | The 16 Viewport layouts |
+| `vviewport/display.py` | Picks streams per tile, decode budget, slot cycling |
+| `vviewport/player.py` | mpv windows, one per tile |
+| `vviewport/apisource.py` | Fallback mode |
+| `tests/` | Tests, including a fake Protect that adopts the device end to end |
+| `deploy/` | Install script, systemd unit, X session, example config |
+
+Run the tests with `python3 -m pytest` (needs `pytest` and `pytest-asyncio`).
+
+## License
+
+No license is chosen yet. Pick one before you share the code. See `NOTICE` for what came from where.
