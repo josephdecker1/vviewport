@@ -190,7 +190,8 @@ it in Protect, not by assigning it to the device.
 | `deploy/` | Install script, systemd unit, X session, example config |
 
 Run the tests with `python3 -m pytest` after `uv pip install -e ".[test]"`. With `.[mac,test]` the tests also play
-real video from a small RTSP server on your machine.
+real video from a small RTSP server on your machine. On a Mac one test also drags the edge of an almost invisible
+window, so keep the screen on.
 
 ## License
 

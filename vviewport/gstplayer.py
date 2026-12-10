@@ -94,13 +94,13 @@ class GstPlayer:
             desc = (f"{depay} ! {parse} ! watchdog timeout={STALL_MS} ! {decoder} ! "
                     f"queue max-size-buffers=1 leaky=downstream ! {self.screen.sink} name=vsink sync=false")
         part = Gst.parse_bin_from_description(desc, True)
+        pipe.add(part)  # first, so that stopping the pipeline also stops the parts
         sink, vol = part.get_by_name("vsink"), part.get_by_name("vol")
         if sink:
             self.surface.set_label(self.name)
             self.surface.attach(sink)
         if vol:
             vol.set_property("volume", self.volume / 100)
-        pipe.add(part)
         pad.link(part.get_static_pad("sink"))
         part.sync_state_with_parent()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import logging
 import signal
 import threading
@@ -45,6 +46,23 @@ def on_main(fn, *args) -> Future:
     return fut
 
 
+def repair_glimagesink() -> None:
+    """Stop glimagesink from crashing the app while a person drags the window edge.
+
+    Its view (GstGLNSView) asks AppKit for `visibleRect` from a video thread. AppKit caches that value in the view
+    tree, and aborts when the main thread resizes the tree at that moment. Here the view is always fully visible,
+    so `bounds` is the same answer, and AppKit caches nothing for it.
+    """
+    rt = ctypes.CDLL("/usr/lib/libobjc.dylib")
+    for name in ("objc_getClass", "sel_registerName", "class_getMethodImplementation"):
+        getattr(rt, name).restype = ctypes.c_void_p
+    rt.class_getMethodImplementation.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    rt.class_addMethod.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
+    view = rt.objc_getClass(b"GstGLNSView")
+    bounds = rt.class_getMethodImplementation(view, rt.sel_registerName(b"bounds"))
+    rt.class_addMethod(view, rt.sel_registerName(b"visibleRect"), bounds, b"{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+
+
 class Surface:
     """A black box with the video and the camera name on top of it."""
 
@@ -64,6 +82,7 @@ class Surface:
         self.handle = objc.pyobjc_id(self.video)
 
     def attach(self, sink) -> None:
+        repair_glimagesink()  # here, because the class only exists once the sink is loaded
         GstVideo.VideoOverlay.set_window_handle(sink, self.handle)
 
     def set_label(self, text: str) -> None:

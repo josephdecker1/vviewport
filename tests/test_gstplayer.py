@@ -1,7 +1,10 @@
 """GstPlayer against a real RTSP server on this machine. Skipped where GStreamer is not installed."""
 
 import asyncio
+import subprocess
+import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -124,3 +127,12 @@ async def test_a_stream_that_is_not_there_ends_and_says_so(rtsp):
         await p.ended()
     assert screen.surface.label == "C2 - no video" and screen.surface.frames == 0
     await p.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the window is macOS only")
+def test_dragging_the_window_edge_does_not_crash(rtsp):
+    """macOS aborted the app here: glimagesink used AppKit from a video thread. See repair_glimagesink."""
+    pytest.importorskip("AppKit")
+    run = subprocess.run([sys.executable, Path(__file__).with_name("drag_window.py"), f"{rtsp[0]}/cam"],
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, f"exit {run.returncode}\n{run.stdout}\n{run.stderr[-3000:]}"
