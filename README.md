@@ -57,7 +57,7 @@ There are three ways to show them (`[display] backend`):
 | Adoption API and logins | From the spec. Checked against the fake Protect. |
 | Control channel headers and messages | From the spec. Checked against the fake Protect. |
 | The X and mpv version runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
-| The Pi's screen (`kms`) | Checked on the Linux kernel's virtual display, by reading the screen back: 16 tiles, names, an offline camera, 40 live view changes. The install script and the service also ran in a container with the files of Raspberry Pi OS Lite of 2026-12-09. That display cannot scale and has no video decoder, so both are unchecked. Not run on a Pi. |
+| The Pi's screen (`kms`) | Checked on the Linux kernel's virtual display, by reading the screen back: 16 tiles, names, an offline camera, 40 live view changes. The install script and the service also ran in a container with the files of Raspberry Pi OS Lite of 2026-12-09. That display takes 32-bit pictures only, cannot scale, and has no video decoder. So the Pi's decoder, scaling, the NV12 picture format, the colors and the 16-bit text are unchecked on a screen. Their numbers have a test. Not run on a Pi. |
 | mpv tile windows and control | Checked on a virtual X screen with mpv 0.37. Bookworm has mpv 0.35. Not run on a Pi. |
 | When the device counts itself as adopted | Checked on a UDM Pro. No adoption loop. vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. |
 | Asking for Medium or Low streams (channel 1 or 2) | Medium checked on a UDM Pro. Low is not tested. If Protect refuses, vviewport falls back to channel 0. |
@@ -76,14 +76,16 @@ There are three ways to show them (`[display] backend`):
   (`h265 = "skip"`).
 - vviewport adds up the size times frame rate of every tile (the "decode budget", default
   1920x1080x30). Tiles over budget drop to a lower stream, then go blank. With 640x360 30 fps
-  Low streams, about 9 tiles fit. A 16-tile layout shows 9 and leaves 7 blank. Raise
-  `decode_budget` if your Pi copes, or use a Pi 4 or 5.
+  Low streams, about 9 tiles fit. A 16-tile layout shows 9 and leaves 7 blank.
+- With `kms` the display chip has a limit too: all source pictures together can be about 6,100 pixels wide. That is
+  nine streams of 640 pixels (from the source of the Linux driver, not tried on a Pi). A tile over the limit says
+  "cannot be shown". So a higher `decode_budget` does not give you more than nine.
 - Memory with `kms`: about 55 MB for five tiles, measured in a virtual machine where a test picture took the place
   of the decoder. The decoder's own memory comes on top. `mpv` and X took 422 MB for five tiles and 641 MB for nine.
 - The other numbers are estimates. The test plan has you check them.
 
-On a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
-`decode_budget`, and the right `hwdec` (see the example config).
+With the `mpv` backend on a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
+`decode_budget`, and the right `hwdec` (see the example config). The `kms` backend decodes H.264 in hardware only.
 
 ## Run on a Mac, in one window
 
@@ -101,7 +103,7 @@ Mac sleeps as usual. Close the window to stop. Protect then shows the Viewport a
 
 ## Install on a Raspberry Pi 3
 
-1. Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. Turn on SSH in the Imager settings.
+1. Flash **Raspberry Pi OS Lite (64-bit), Trixie or newer** with Raspberry Pi Imager. Turn on SSH in the Imager settings.
 2. Connect the Pi by **Ethernet** to the same network (VLAN) as your Protect console. Connect the
    screen by HDMI before power-on.
 3. Copy this folder to the Pi and install:
@@ -154,6 +156,9 @@ The journal shows your console's name and IP. It does not show passwords or the 
 
 First check the camera in Protect. An offline camera shows its name on a black tile, and vviewport tries it
 again every 30 seconds or so. RTSP does not need to be on: a camera with RTSP off played on a UDM Pro.
+
+A tile that says "cannot be shown" gets video, but the display refused it. Usually all tiles together are too much.
+`journalctl -u vviewport` shows the reason.
 
 ## Fallback: show a live view without adoption
 

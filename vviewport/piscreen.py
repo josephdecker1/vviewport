@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from typing import Optional
 
@@ -22,7 +23,7 @@ LOG = logging.getLogger(__name__)
 
 HARDWARE = "v4l2h264dec"
 RETRY = 10  # seconds. After a refusal the chip gets the tiles one by one, which slows down all of them
-FORMATS = {GstVideo.VideoFormat.NV12: "NV12", GstVideo.VideoFormat.I420: "YU12", GstVideo.VideoFormat.BGRX: "XR24"}
+FORMATS = {GstVideo.VideoFormat.NV12: "NV12", GstVideo.VideoFormat.BGRX: "XR24"}
 
 
 def fit(tile: Tile, w: int, h: int) -> tuple[int, int, int, int]:
@@ -38,7 +39,8 @@ class Surface:
     def __init__(self, screen: "PiScreen", tile: Tile) -> None:
         self.screen, self.tile, self.display = screen, tile, screen.display
         self.plane = self.display.take()
-        self.text = ("", 0)
+        self.lock = threading.RLock()  # a GStreamer thread shows pictures, the event loop clears and writes
+        self.name, self.text = "", ("", 0)  # what the tile should say, and what it says with its width in pixels
         self.pictures: dict = {}  # the decoder uses the same few memory blocks again and again
         self.turn, self.stream, self.size, self.color = 0, None, (0, 0), {}
         self.complained, self.retry = False, 0.0
@@ -46,8 +48,8 @@ class Surface:
             self.plane.refused = self._refused
 
     def attach(self, sink) -> None:
-        """Runs on a GStreamer thread. The last picture stays until the new stream has one."""
-        self.stream, self.complained, self.retry = None, False, 0.0
+        """Runs on a GStreamer thread."""
+        self.complained, self.retry = False, 0.0
         sink.connect("propose-allocation", self._accept)
         sink.connect("new-sample", self._frame)
 
@@ -60,11 +62,12 @@ class Surface:
     def _frame(self, sink) -> Gst.FlowReturn:
         """Runs on a GStreamer thread for every picture."""
         sample = sink.pull_sample()
-        if sample and self.plane and time.monotonic() >= self.retry:
-            try:
-                self._show(sample)
-            except Exception as exc:  # noqa: BLE001  (GStreamer would only print it)
-                self._refused(repr(exc))
+        with self.lock:
+            if sample and self.plane and time.monotonic() >= self.retry:
+                try:
+                    self._show(sample)
+                except Exception as exc:  # noqa: BLE001  (GStreamer would only print it)
+                    self._refused(repr(exc))
         return Gst.FlowReturn.OK
 
     def _show(self, sample) -> None:
@@ -82,6 +85,8 @@ class Surface:
         else:
             picture, sample = self._copy(buf, meta), None
         self.plane.show(picture, self.size, fit(self.tile, *self.size), sample, self.color)
+        if self.text[0] != self.name and self.plane.on_screen:
+            self._write(self.name)  # the display takes the pictures again after a refusal
 
     def _color(self, c) -> dict:
         """How the display chip must read the colors. The chip starts with limited BT.709."""
@@ -121,24 +126,35 @@ class Surface:
         return fb
 
     def set_label(self, text: str) -> None:
+        self.name = text
+        self._write(text)
+
+    def _write(self, text: str) -> None:
         paper, t = self.display.paper, self.tile
         x, y = t.x + 8, t.y + t.h - paper.font.height - 8
-        paper.wipe(x, y, self.text[1])
-        self.text = (text, paper.write(x, y, t.w - 16, text))
+        with self.lock:
+            paper.wipe(x, y, self.text[1])
+            self.text = (text, paper.write(x, y, t.w - 16, text))
 
     def clear(self) -> None:
         """Black until the next stream. The old one may still send pictures."""
-        self.retry = float("inf")
-        if self.plane:
-            self.plane.hide()
+        with self.lock:
+            self.retry, self.stream, self.pictures = float("inf"), None, {}
+            if self.plane:
+                self.plane.hide()
 
     def _refused(self, why: str) -> None:
         """For example when all tiles together are too much for the display chip."""
-        self.retry = time.monotonic() + RETRY
-        if not self.complained:
-            self.complained = True
-            LOG.warning("Tile %d stays black, the display refused a picture of %dx%d: %s",
-                        self.tile.index + 1, *self.size, why)
+        with self.lock:
+            if not self.plane or self.retry == float("inf"):
+                return  # the stream ended in the meantime
+            self.plane.hide()  # an old picture must not look like live video. It also holds memory of the chip.
+            self._write(f"{self.name} - cannot be shown")
+            self.retry = time.monotonic() + RETRY
+            if not self.complained:
+                self.complained = True
+                LOG.warning("Tile %d cannot be shown, the display refused a picture of %dx%d: %s",
+                            self.tile.index + 1, *self.size, why)
 
     def close(self) -> None:
         self.set_label("")

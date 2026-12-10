@@ -206,7 +206,7 @@ async def test_a_stream_that_is_not_there_says_so_until_video_comes(rtsp):
 
 @pytest.mark.asyncio
 async def test_a_stream_that_stalls_ends(rtsp, monkeypatch):
-    monkeypatch.setattr(gstplayer, "STALL_MS", 1500)
+    monkeypatch.setattr(gstplayer, "STALL", 1.5)
     p, surface = await opened()
     await play(p, f"{rtsp.url}/yard")
     await until(lambda: surface.frames and surface.frames[0] > 10)
@@ -216,6 +216,18 @@ async def test_a_stream_that_stalls_ends(rtsp, monkeypatch):
     async with asyncio.timeout(10):
         await p.ended()
     assert surface.label == "Yard - no video"
+    await p.close()
+
+
+@pytest.mark.asyncio
+async def test_a_decoder_that_gives_no_pictures_ends(rtsp, monkeypatch):
+    monkeypatch.setattr(gstplayer, "STALL", 1.5)
+    p, surface = await opened()
+    p.screen.decoder = lambda _software: "identity drop-probability=1"
+    await play(p, f"{rtsp.url}/yard")
+    async with asyncio.timeout(10):
+        await p.ended()
+    assert surface.label == "Yard - no video" and surface.frames == [0]
     await p.close()
 
 
@@ -242,7 +254,7 @@ async def test_a_server_that_says_play_but_sends_nothing_ends(monkeypatch, hang_
                     writer.close()
                     return
 
-    monkeypatch.setattr(gstplayer, "STALL_MS", 1500)
+    monkeypatch.setattr(gstplayer, "STALL", 1.5)
     played = asyncio.Event()
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     p, surface = await opened()

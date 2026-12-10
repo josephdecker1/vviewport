@@ -8,7 +8,8 @@ wall      Nine cameras, the third is offline. Eight play in their places with th
 hardware  The same with pictures in display memory, as the decoder of the Pi makes them. The first tile changes its
           camera a few times before. Nothing may be copied, and the decoder must get its memory back.
 full      Sixteen cameras, the most that Protect can show.
-refused   The display refuses the pictures of one tile. That tile stays black, and the others must still play.
+refused   The display refuses the pictures of one tile, from the start and later while it plays. That tile must turn
+          black and say so, the others must still play, and it must come back when the display takes it again.
 views     Protect changes the live view many times, also while tiles still start. The screen must show exactly the
           last view, and nothing may stay behind.
 
@@ -30,6 +31,7 @@ from vviewport.display import Wall
 from vviewport.layouts import tiles
 from vviewport.piscreen import Gst, GstAllocators, GstVideo
 
+fit = piscreen.fit
 WRITEBACK = 18
 BARS = ["white", "yellow", "cyan", "green", "magenta", "red", "blue"]
 NAMES = {(1, 1, 1): "white", (1, 1, 0): "yellow", (0, 1, 1): "cyan", (0, 1, 0): "green", (1, 0, 1): "magenta",
@@ -85,7 +87,7 @@ class Picture:
 
 
 def place(t) -> tuple:
-    return piscreen.fit(t, *piscreen.fit(t, 320, 240)[2:])
+    return fit(t, *fit(t, 320, 240)[2:])
 
 
 def bars(pic: Picture, t) -> list[str]:
@@ -164,12 +166,13 @@ class TileScreen:
     sink, audio_sink = piscreen.PiScreen.sink, "fakesink"
 
     def __init__(self, tile) -> None:
-        _, _, self.w, self.h = piscreen.fit(tile, 320, 240)
-        if story == "refused" and tile.index == 2:
-            self.w, self.h = self.w // 2, self.h // 2  # vkms cannot make it larger again
+        _, _, self.w, self.h = fit(tile, 320, 240)
+        self.tile = tile
 
     def decoder(self, _software) -> str:
-        return f"avdec_h264 ! videoconvert ! videoscale ! video/x-raw,format=BGRx,width={self.w},height={self.h}"
+        small = 2 if self.tile.index in too_small else 1  # vkms cannot make it larger again, so it refuses
+        return (f"avdec_h264 ! videoconvert ! videoscale ! "
+                f"video/x-raw,format=BGRx,width={self.w // small},height={self.h // small}")
 
     async def add(self, tile):
         return surface_type(screen, tile)
@@ -215,7 +218,7 @@ class Agent:
         for t, g in zip(want, got):
             name = f"Camera {t.index}"
             if t.index == dark:
-                name += " - no video" if t.index == offline else ""
+                name += " - no video" if t.index == offline else " - cannot be shown"
                 check(set(g) == {"black"}, f"tile {t.index + 1} is black")
             else:
                 check(g == BARS, f"tile {t.index + 1} shows its camera: {' '.join(g)}")
@@ -247,7 +250,8 @@ class Agent:
         check(all(new == used for new, used in streams), f"registered and used memory blocks of each stream: {streams}")
         check(Surface.waits == 0, "the decoder always had free memory")
         query = Gst.Query.new_allocation(Gst.Caps.from_string("video/x-raw"), True)
-        next(iter(self.wall.runners.values())).player.pipe.get_by_name("vsink").get_static_pad("sink").query(query)
+        counter = next(iter(self.wall.runners.values())).player.pipe.get_by_name("pictures")  # right behind the decoder
+        counter.get_static_pad("sink").query(query)
         check(query.find_allocation_meta(GstVideo.video_meta_api_get_type())[0], "the decoder may use its own layout")
         check(Surface.torn == 0, f"{Surface.torn} pictures were written while they were on the screen")
 
@@ -258,10 +262,31 @@ class Agent:
     async def refused(self) -> None:
         d, tries = screen.display, []
         d._alone = lambda *a, real=d._alone: (tries.append(a), real(*a))[1]
+        too_small.add(2)
         await self.wall.apply(view(9))
         await self.shows(9, dark=2)
         check(len(tries) < 20, f"only {len(tries)} pictures were sent one by one, which is slow")
         check(len(refusals) == 1, f"one line in the log: {refusals}")
+        too_small.clear()
+        player = next(r.player for r in self.wall.runners.values() if r.plan.tile.index == 2)
+
+        async def load(address: str) -> None:
+            await player.load(address, name="Camera 2", audio=False, software=False, volume=0)
+
+        await load(f"{url}/cam2")
+        await self.shows(9, dark=-1)
+        # The display refuses a tile while it plays, as when other tiles take the room, and later takes it again.
+        piscreen.RETRY = 1
+        piscreen.fit = lambda t, w, h: fit(t, w, h) if t.index != 2 else (t.x, t.y, 2 * w, 2 * h)
+        await self.shows(9, dark=2)
+        piscreen.fit = fit
+        await self.shows(9, dark=-1)
+        # The next camera needs a long time to answer. The picture of the last one must not stand under its name.
+        silent = await asyncio.start_server(lambda _r, _w: None, "127.0.0.1", 0)
+        await load(f"rtsp://127.0.0.1:{silent.sockets[0].getsockname()[1]}/x")
+        await asyncio.sleep(0.5)
+        tile, pic = player.tile, Picture(d)
+        check(set(bars(pic, tile)) == {"black"} and label(pic, tile, "Camera 2"), "black while the next camera starts")
 
     async def views(self) -> None:
         await self.wall.apply(view(9))
@@ -288,6 +313,7 @@ class Refusals(logging.Handler):
 story, url = {"wall": "wall_"}.get(sys.argv[1], sys.argv[1]), sys.argv[2]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 refusals: list = []
+too_small: set = set()
 logging.getLogger("vviewport.piscreen").addHandler(Refusals())
 offline = 2 if story in ("wall_", "hardware") else -1
 surface_type = piscreen.Surface

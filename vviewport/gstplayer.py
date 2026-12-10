@@ -22,7 +22,7 @@ from .layouts import Tile  # noqa: E402
 
 LOG = logging.getLogger(__name__)
 
-STALL_MS = 15000  # no video for this long counts as a dead stream, at the start too
+STALL = 15.0  # seconds without a new picture count as a dead stream, at the start too
 CODECS = {"H264": ("rtph264depay", "h264parse", "avdec_h264"), "H265": ("rtph265depay", "h265parse", "avdec_h265")}
 AUDIO = "rtpmp4gdepay ! aacparse ! avdec_aac ! audioconvert ! audioresample ! volume name=vol"
 
@@ -43,7 +43,7 @@ class GstPlayer:
         self.sound_works = True
         self._ended = asyncio.Event()
         self._bus_fd = -1
-        self._no_start: Optional[asyncio.TimerHandle] = None
+        self._check: Optional[asyncio.TimerHandle] = None
         self._stopping: Optional[asyncio.Future] = None
 
     async def open(self) -> None:
@@ -53,6 +53,7 @@ class GstPlayer:
         if self.surface is None:
             await self.open()
         await self._stop()
+        self.surface.clear()  # the picture of one camera must not stand under the name of the next one
         if name != self.name:
             self.name = name
             self.surface.set_label(name)
@@ -71,7 +72,7 @@ class GstPlayer:
         self.pipe = pipe
         self._bus_fd = pipe.get_bus().get_pollfd().fd
         loop.add_reader(self._bus_fd, self._read_bus)
-        self._no_start = loop.call_later(STALL_MS / 1000, self._check_start)  # the watchdog only starts with the video
+        self._check = loop.call_later(STALL / 5, self._check_alive, 0, loop.time())
         pipe.set_state(Gst.State.PLAYING)
 
     @staticmethod
@@ -98,7 +99,8 @@ class GstPlayer:
         else:
             depay, parse, soft = CODECS[s.get_string("encoding-name")]
             decoder = self.screen.decoder(soft if software else None)
-            desc = (f"{depay} ! {parse} ! watchdog timeout={STALL_MS} ! {decoder} ! "
+            # "pictures" counts what comes out of the decoder, so that a decoder that gives nothing is noticed too.
+            desc = (f"{depay} ! {parse} ! {decoder} ! identity name=pictures silent=true ! "
                     f"queue max-size-buffers=1 leaky=downstream ! {self.screen.sink} name=vsink sync=false")
         part = Gst.parse_bin_from_description(desc, True)
         part.set_name(s.get_string("media"))
@@ -125,9 +127,17 @@ class GstPlayer:
             elif msg.type == Gst.MessageType.EOS:
                 self._end("end of stream")
 
-    def _check_start(self) -> None:
-        if not self.pipe.get_by_name("vsink"):
-            self._end("the stream opened, but no video came")
+    def _check_alive(self, before: int, since: float) -> None:
+        """(GStreamer's own watchdog element only starts to count after the first picture.)"""
+        loop, counter = asyncio.get_running_loop(), self.pipe.get_by_name("pictures")
+        pictures = counter.get_property("stats").get_value("num-buffers") if counter else 0
+        if pictures != before:
+            before, since = pictures, loop.time()
+        if loop.time() - since < STALL:
+            self._check = loop.call_later(STALL / 5, self._check_alive, before, since)
+        else:
+            self._end(f"no picture for {STALL:.0f} seconds, {before} before that" if counter else
+                      "the stream opened, but no video came")
 
     def _end(self, why: str) -> None:
         if not self._ended.is_set():
@@ -151,7 +161,7 @@ class GstPlayer:
         if pipe:
             loop = asyncio.get_running_loop()
             loop.remove_reader(self._bus_fd)
-            self._no_start.cancel()
+            self._check.cancel()
             # Can wait on the network and on the main thread, so it must not block the event loop.
             self._stopping = loop.run_in_executor(None, pipe.set_state, Gst.State.NULL)
         if self._stopping:  # also when the caller before us was cancelled: the surface must outlive the pipeline

@@ -26,10 +26,10 @@ backend = "mpv"           # "kms" = Raspberry Pi without a desktop. "mpv" = X se
 quality = "auto"          # "auto", "high", "medium" or "low"
 decode_budget = 62208000  # pixels per second, 1920*1080*30. Pi 3 hardware H.264 limit.
 max_stream_pixels = 2088960  # 1920*1088. Pi 3 decoder size limit. 0 = no limit (Pi 5, x86).
-h265 = "skip"             # "software", "skip" or "hardware". Pi 3 has no H.265 decoder. Not "hardware" with "kms".
+h265 = "skip"             # "software", "skip" or "hardware". "hardware" only works with "mpv".
 show_names = true
 gap = 2
-hwdec = "auto-copy"       # only for "mpv". x86 Intel: "vaapi".
+hwdec = "auto-copy"       # only for "mpv". Raspberry Pi: "v4l2m2m-copy". x86 Intel: "vaapi".
 # mpv_args = []           # extra mpv options, for example ["--vo=gpu"]
 
 [api]                     # only for mode = "api"

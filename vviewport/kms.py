@@ -22,7 +22,7 @@ LOG = logging.getLogger(__name__)
 
 U16, U32, U64, I32 = C.c_uint16, C.c_uint32, C.c_uint64, C.c_int
 OVERLAY, PRIMARY = 0, 1
-TEST_ONLY, ALLOW_MODESET = 0x100, 0x400
+ALLOW_MODESET = 0x400
 OBJ_CRTC, OBJ_CONNECTOR, OBJ_PLANE = 0xCCCCCCCC, 0xC0C0C0C0, 0xEEEEEEEE
 FONTS = "/usr/share/consolefonts/Lat15-TerminusBold{}.psf.gz"
 
@@ -211,7 +211,7 @@ class Display:
 
     def start(self) -> None:
         self._quit = False
-        self._thread = threading.Thread(target=self._run, name="screen", daemon=True)
+        self._thread = threading.Thread(target=self._work, name="screen", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -254,6 +254,13 @@ class Display:
             self.check(self.lib.drmModeAtomicCommit(self.fd, req, flags, None), "the display refused the picture")
         finally:
             self.lib.drmModeAtomicFree(req)
+
+    def _work(self) -> None:
+        try:
+            self._run()
+        except Exception:  # noqa: BLE001  (without this thread the last pictures would stay and look live)
+            LOG.exception("The screen stopped working")
+            os._exit(1)
 
     def _run(self) -> None:
         while True:
