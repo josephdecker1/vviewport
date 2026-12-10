@@ -48,7 +48,8 @@ class ControllerConfig:
 
 @dataclass
 class DisplayConfig:
-    # Player backend: "mpv" (one mpv window per tile, needs X11) or "log" (prints what it would play).
+    # Player backend: "mpv" (one mpv window per tile), "window" (one macOS window for all tiles, GStreamer)
+    # or "log" (prints what it would play).
     backend: str = "mpv"
     # Screen size in pixels. 0 means ask xrandr/xdpyinfo, then fall back to 1920x1080.
     width: int = 0

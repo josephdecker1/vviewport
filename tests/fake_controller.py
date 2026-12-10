@@ -67,6 +67,7 @@ class FakeProtect:
     def __init__(self, layout=4):
         self.layout = layout
         self.port = 0
+        self.urls: dict[str, str] = {}  # camera id -> RTSP address, for cameras that really play
         self.connections: list[dict] = []  # headers of each main connection
         self.update_connections: list[dict] = []
         self.received: list[ucp4.Message] = []
@@ -122,7 +123,7 @@ class FakeProtect:
                     alias = f"{body['camera'][-4:]}c{body['channel']}"
                     await ws.send_bytes(ucp4.response(m.id, {
                         "alias": alias, "url": f"wss://127.0.0.1:7446/{alias}?type=ubv",
-                        "rtspUrl": f"rtsp://127.0.0.1:7447/{alias}"}))
+                        "rtspUrl": self.urls.get(body["camera"], f"rtsp://127.0.0.1:7447/{alias}")}))
                 elif m.type == "log":
                     self.logs.append(m.body)
         return ws

@@ -22,13 +22,13 @@ A real Viewport is an Android box. Protect talks to it in four ways. vviewport d
 | 1. Discovery | Answers Protect's UDP 10001 query with a list of fields (MAC, IP, firmware, model "UP Viewport", system ID 0xe980, and more) | Sends the same answer. The bytes match two answers captured from a real Viewport, field for field. |
 | 2. Adoption | Runs HTTPS on port 8080. Protect calls `POST /api/adopt` with a token and its own address. | Same endpoint, same default logins (`ubnt`/`ubnt` and `ui`/`ui`), same "Success" answer. |
 | 3. Control | Opens a WebSocket to Protect on port 7442 (protocol "ucp4"). Protect sends the live view (`configure`). | Same connection, same headers and binary message format. Answers `getInfo`, `networkStatus`, `changeUserPassword`, `configure`, `enableUpdatesChannel`, and asks `getConsoleInfo`. |
-| 4. Video | Asks `getStreamAlias` for each camera, then pulls the stream from Protect. | Asks the same, then plays the RTSP address Protect gives back (`rtsp://console:7447/...`) with mpv. |
+| 4. Video | Asks `getStreamAlias` for each camera, then pulls the stream from Protect. | Asks the same, then plays the RTSP address Protect gives back (`rtsp://console:7447/...`). |
 
 A second WebSocket (protocol "updates") carries camera changes, such as motion. vviewport uses
 it to switch tiles that cycle on motion.
 
-The screen is a bare X server with one mpv window per tile. The 16 layouts are the fixed
-Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
+The screen is a bare X server with one mpv window per tile, or on a Mac one window for all tiles.
+The 16 layouts are the fixed Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
 
 ### Where the protocol facts come from
 
@@ -54,7 +54,7 @@ Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
 | When the device counts itself as adopted | Checked on a UDM Pro. No adoption loop. vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. |
 | Asking for Medium or Low streams (channel 1 or 2) | Medium checked on a UDM Pro. Low is not tested. If Protect refuses, vviewport falls back to channel 0. |
 | Playing the RTSP address from `getStreamAlias` | Checked on a UDM Pro, also for a camera with RTSP turned off in Protect. An address worked for at least 6 minutes and was refused after 3.5 hours, so vviewport asks for a new one before every play. |
-| One-tile layout with sound | **Known fault.** mpv follows the audio clock. One camera sent 30 s of video timestamps for 15 s of audio, so with sound on its picture falls behind for as long as it plays. Tiles without sound are fixed. |
+| One-tile layout with sound | **Known fault with mpv.** mpv follows the audio clock. One camera sent 30 s of video timestamps for 15 s of audio, so with sound on its picture falls behind for as long as it plays. Tiles without sound are fixed. The one-window mode for macOS does not wait for any clock, but it has not played sound from a real camera yet. |
 | Layout 15 shape | **Guess** from a drawing in the spec. The other 15 are clear. |
 | Motion cycling | **Guess** at the rule. A tile with "cycle on motion" moves to the camera that had motion, then stays at least 3 seconds. |
 | Protect accepts a MAC that is not Ubiquiti's | Checked on a UDM Pro with a private Wi-Fi address. |
@@ -75,6 +75,20 @@ Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
 
 On a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
 `decode_budget`, and the right `hwdec` (see the example config).
+
+## Run on a Mac, in one window
+
+One process draws every tile in one window that you can move and resize. It needs no Homebrew packages.
+
+```sh
+uv venv && uv pip install -e ".[mac]"
+cp deploy/config.mac.toml my-config.toml     # fill in the three marked values
+.venv/bin/vviewport -c my-config.toml run
+```
+
+The first start takes 2 to 3 minutes before the window opens, because macOS checks every new GStreamer file.
+Later starts take seconds. The display stays on while you can see the window. Cover or hide the window, and the
+Mac sleeps as usual. Close the window to stop. Protect then shows the Viewport as offline.
 
 ## Install on a Raspberry Pi 3
 
@@ -170,11 +184,15 @@ it in Protect, not by assigning it to the device.
 | `vviewport/layouts.py` | The 16 Viewport layouts |
 | `vviewport/display.py` | Picks streams per tile, decode budget, slot cycling |
 | `vviewport/player.py` | mpv windows, one per tile |
+| `vviewport/gstplayer.py` | GStreamer playback, all tiles in one process |
+| `vviewport/macwindow.py` | The one window on macOS |
 | `vviewport/apisource.py` | Fallback mode |
 | `tests/` | Tests, including a fake Protect that adopts the device end to end |
 | `deploy/` | Install script, systemd unit, X session, example config |
 
-Run the tests with `python3 -m pytest` (needs `pytest` and `pytest-asyncio`).
+Run the tests with `python3 -m pytest` after `uv pip install -e ".[test]"`. With `.[mac,test]` the tests also play
+real video from a small RTSP server on your machine. On a Mac three tests also use the real
+window, almost invisible and with no Dock icon, so keep the screen on.
 
 ## License
 

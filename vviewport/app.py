@@ -23,21 +23,30 @@ EXIT_RESTART = 75  # systemd restarts the service; used for "reboot" and "factor
 
 
 class App:
-    def __init__(self, cfg: Config) -> None:
+    def __init__(self, cfg: Config, make_player=None) -> None:
         self.cfg = cfg
+        self.make_player = make_player
+        self.loop: asyncio.AbstractEventLoop | None = None
         self.stop_event = asyncio.Event()
         self.exit_code = 0
         self.started = time.monotonic()
 
+    def request_stop(self) -> None:
+        """Stop from another thread."""
+        if self.loop is None:
+            self.stop_event.set()  # run() has not started yet
+        elif not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self.stop_event.set)
+
     async def run(self) -> int:
-        loop = asyncio.get_running_loop()
+        loop = self.loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             try:
                 loop.add_signal_handler(sig, self.stop_event.set)
-            except NotImplementedError:
-                pass
+            except (NotImplementedError, ValueError, RuntimeError):
+                pass  # not the main thread: the window handles signals
         width, height = player.screen_size(self.cfg.display)
-        make_player = player.factory(self.cfg.display)
+        make_player = self.make_player or player.factory(self.cfg.display)
         if self.cfg.mode == "api":
             return await self._run_api(width, height, make_player)
         return await self._run_adopt(width, height, make_player)
