@@ -11,7 +11,7 @@ dependencies = ["aiohttp>=3.8", "cryptography>=38"]
 
 [project.optional-dependencies]
 # One window on macOS (display.backend = "window"). No Homebrew packages needed.
-mac = ["gstreamer_python>=1.28", "gstreamer_plugins>=1.28", "pyobjc-framework-Cocoa>=11"]
+mac = ["gstreamer_python~=1.28.9", "gstreamer_plugins~=1.28.9", "pyobjc-framework-Cocoa>=11"]
 test = ["pytest", "pytest-asyncio"]
 
 [project.scripts]

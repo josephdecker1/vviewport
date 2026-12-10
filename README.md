@@ -86,8 +86,9 @@ cp deploy/config.mac.toml my-config.toml     # fill in the three marked values
 .venv/bin/vviewport -c my-config.toml run
 ```
 
-The first start takes 2 to 3 minutes, because macOS checks every new GStreamer file. Later starts take
-seconds. Close the window to stop. Protect then shows the Viewport as offline.
+The first start takes 2 to 3 minutes before the window opens, because macOS checks every new GStreamer file.
+Later starts take seconds. The display stays on while you can see the window. Cover or hide the window, and the
+Mac sleeps as usual. Close the window to stop. Protect then shows the Viewport as offline.
 
 ## Install on a Raspberry Pi 3
 
@@ -190,8 +191,8 @@ it in Protect, not by assigning it to the device.
 | `deploy/` | Install script, systemd unit, X session, example config |
 
 Run the tests with `python3 -m pytest` after `uv pip install -e ".[test]"`. With `.[mac,test]` the tests also play
-real video from a small RTSP server on your machine. On a Mac one test also drags the edge of an almost invisible
-window, so keep the screen on.
+real video from a small RTSP server on your machine. On a Mac two tests also use the real
+window, almost invisible and with no Dock icon, so keep the screen on.
 
 ## License
 

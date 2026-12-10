@@ -33,7 +33,9 @@ class App:
 
     def request_stop(self) -> None:
         """Stop from another thread."""
-        if self.loop and not self.loop.is_closed():
+        if self.loop is None:
+            self.stop_event.set()  # run() has not started yet
+        elif not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self.stop_event.set)
 
     async def run(self) -> int:

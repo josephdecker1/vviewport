@@ -11,17 +11,18 @@ from concurrent.futures import Future
 
 import objc
 from AppKit import (
-    NSApp, NSApplication, NSApplicationActivationPolicyRegular, NSBackingStoreBuffered, NSBox, NSBoxCustom, NSColor, NSEvent,
-    NSEventTypeApplicationDefined, NSFont, NSImage, NSMakeRect, NSMenu, NSMenuItem, NSObject, NSScreen,
-    NSTextField, NSView, NSWindow, NSWindowCollectionBehaviorFullScreenPrimary, NSWindowStyleMaskClosable,
-    NSWindowStyleMaskMiniaturizable, NSWindowStyleMaskResizable, NSWindowStyleMaskTitled,
+    NSApp, NSApplication, NSApplicationActivationPolicyRegular, NSBackingStoreBuffered, NSBezierPath, NSBox, NSBoxCustom,
+    NSColor, NSEvent, NSEventTypeApplicationDefined, NSFont, NSImage, NSMakeRect, NSMenu, NSMenuItem, NSObject,
+    NSScreen, NSTerminateLater, NSTextField, NSView, NSWindow, NSWindowCollectionBehaviorFullScreenPrimary,
+    NSWindowOcclusionStateVisible, NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable,
+    NSWindowStyleMaskResizable, NSWindowStyleMaskTitled,
 )
-from Foundation import NSTimer
+from Foundation import NSActivityIdleDisplaySleepDisabled, NSOperationQueue, NSProcessInfo, NSTimer
 from PyObjCTools import AppHelper
 
 from .app import App
 from .config import Config
-from .gstplayer import GstPlayer, gi
+from .gstplayer import Gst, GstPlayer, gi
 from .layouts import Tile
 
 gi.require_version("GstVideo", "1.0")
@@ -99,7 +100,22 @@ class Surface:
         self.label.setFrameOrigin_((8, 6))
 
     def close(self) -> None:
-        on_main(self.screen.remove, self)
+        # GStreamer puts work for this view on the main queue, without a reference to the view. This goes behind it.
+        NSOperationQueue.mainQueue().addOperationWithBlock_(lambda: self.screen.remove(self))
+
+
+def dock_icon() -> NSImage:
+    """Four white tiles on blue. A plain symbol is black, and cannot be seen on a dark Dock."""
+    icon = NSImage.alloc().initWithSize_((256, 256))
+    icon.lockFocus()
+    NSColor.colorWithRed_green_blue_alpha_(0.12, 0.42, 0.86, 1).set()
+    NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(24, 24, 208, 208), 46, 46).fill()
+    NSColor.whiteColor().set()
+    for x in (66, 132):
+        for y in (74, 132):
+            NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x, y, 58, 50), 8, 8).fill()
+    icon.unlockFocus()
+    return icon
 
 
 class Delegate(NSObject):
@@ -109,9 +125,13 @@ class Delegate(NSObject):
     def windowWillClose_(self, _note) -> None:
         self.owner.quit()
 
+    def windowDidChangeOcclusionState_(self, _note) -> None:
+        self.owner.keep_awake(bool(self.owner.window.occlusionState() & NSWindowOcclusionStateVisible))
+
     def applicationShouldTerminate_(self, _app) -> int:
+        self.owner.quitting = True
         self.owner.quit()
-        return 0  # the agent disconnects first, then the loop ends
+        return NSTerminateLater  # the agent disconnects first, see _stopped
 
 
 class MacWindow:
@@ -126,8 +146,10 @@ class MacWindow:
         self.width, self.height = cfg.display.width or 1920, cfg.display.height or 1080
         cfg.display.width, cfg.display.height = self.width, self.height
         self.surfaces: list[Surface] = []
-        self.agent = App(cfg, make_player=lambda tile: GstPlayer(tile, cfg.display, self))
+        self.agent = App(cfg, make_player=lambda tile: GstPlayer(tile, self))
         self.code = 0
+        self.quitting = False  # macOS waits for our answer
+        self.awake = None
 
     # ------------------------------------------------------------- called by GstPlayer
     async def add(self, tile: Tile) -> Surface:
@@ -137,7 +159,12 @@ class MacWindow:
             self.window.contentView().addSubview_(s.box)
             self.layout()
             return s
-        return await asyncio.wrap_future(on_main(make))
+        made = asyncio.wrap_future(on_main(make))
+        try:
+            return await asyncio.shield(made)
+        except asyncio.CancelledError:  # the view changed already, so nobody else will remove this tile
+            made.add_done_callback(lambda f: f.result().close())
+            raise
 
     def remove(self, surface: Surface) -> None:
         surface.box.removeFromSuperview()
@@ -150,12 +177,19 @@ class MacWindow:
         for s in self.surfaces:
             s.place(size.width, size.height)
 
+    def keep_awake(self, on: bool) -> None:
+        """The display stays on while a person can see the window. Covered or hidden, normal sleep comes back."""
+        info = NSProcessInfo.processInfo()
+        if on and not self.awake:
+            self.awake = info.beginActivityWithOptions_reason_(NSActivityIdleDisplaySleepDisabled, TITLE)
+        elif not on and self.awake:
+            info.endActivity_(self.awake)
+            self.awake = None
+
     def _build(self) -> None:
         app = NSApplication.sharedApplication()
         app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
-        icon = NSImage.imageWithSystemSymbolName_accessibilityDescription_("rectangle.split.2x2.fill", TITLE)
-        if icon:
-            app.setApplicationIconImage_(icon)
+        app.setApplicationIconImage_(dock_icon())
         self.delegate = Delegate.alloc().init()
         self.delegate.owner = self
         app.setDelegate_(self.delegate)
@@ -187,6 +221,8 @@ class MacWindow:
         self.agent.request_stop()
 
     def _stopped(self) -> None:
+        if self.quitting:
+            NSApp().replyToApplicationShouldTerminate_(True)  # ends the process
         NSApp().stop_(None)  # takes effect at the next event, so send one
         NSApp().postEvent_atStart_(
             NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
@@ -201,6 +237,8 @@ class MacWindow:
         AppHelper.callAfter(self._stopped)
 
     def run(self) -> int:
+        LOG.info("Loading GStreamer. The first time after an install takes 2 to 3 minutes")
+        Gst.init(None)
         self._build()
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self.quit())

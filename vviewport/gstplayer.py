@@ -18,30 +18,32 @@ import gi  # noqa: E402
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 
-from .config import DisplayConfig  # noqa: E402
 from .layouts import Tile  # noqa: E402
 
 LOG = logging.getLogger(__name__)
 
-STALL_MS = 15000  # no video for this long counts as a dead stream
+STALL_MS = 15000  # no video for this long counts as a dead stream, at the start too
 CODECS = {"H264": ("rtph264depay", "h264parse", "avdec_h264"), "H265": ("rtph265depay", "h265parse", "avdec_h265")}
 AUDIO = "rtpmp4gdepay ! aacparse ! avdec_aac ! audioconvert ! audioresample ! volume name=vol"
 
 
 class GstPlayer:
-    """`screen` names the decoder and the sinks, and makes the surface: .attach(sink), .set_label(text), .close()."""
+    """`screen` names the decoder and the sinks, and makes the surface: .attach(sink), .set_label(text), .close().
 
-    def __init__(self, tile: Tile, cfg: DisplayConfig, screen) -> None:
-        if not Gst.is_initialized():
-            Gst.init(None)
+    The caller runs Gst.init() first. After an install that can take minutes on a Mac, too long for the event loop.
+    """
+
+    def __init__(self, tile: Tile, screen) -> None:
         self.tile = tile
-        self.cfg = cfg
         self.screen = screen
         self.surface = None
         self.pipe: Optional[Gst.Pipeline] = None
         self.name = ""
         self.volume = 100
         self._ended = asyncio.Event()
+        self._bus_fd = -1
+        self._no_start: Optional[asyncio.TimerHandle] = None
+        self._stopping: Optional[asyncio.Future] = None
 
     async def open(self) -> None:
         self.surface = await self.screen.add(self.tile)
@@ -63,10 +65,12 @@ class GstPlayer:
         src.set_property("latency", 100)
         src.set_property("tcp-timeout", 10_000_000)  # microseconds
         src.connect("select-stream", self._want_stream, audio)
-        src.connect("pad-added", self._pad_added, pipe, software, loop, self._ended)
+        src.connect("pad-added", self._pad_added, software, loop)  # passing `pipe` here would keep it alive forever
         pipe.add(src)
-        pipe.get_bus().set_sync_handler(self._on_message, loop, self._ended)
         self.pipe = pipe
+        self._bus_fd = pipe.get_bus().get_pollfd().fd
+        loop.add_reader(self._bus_fd, self._read_bus)
+        self._no_start = loop.call_later(STALL_MS / 1000, self._check_start)  # the watchdog only starts with the video
         pipe.set_state(Gst.State.PLAYING)
 
     @staticmethod
@@ -76,13 +80,12 @@ class GstPlayer:
         media, codec = s.get_string("media"), s.get_string("encoding-name")
         return codec in CODECS if media == "video" else media == "audio" and audio and codec == "MPEG4-GENERIC"
 
-    def _pad_added(self, _src, pad, pipe, software: bool, loop, ended: asyncio.Event) -> None:
+    def _pad_added(self, src, pad, software: bool, loop) -> None:
         """Runs on a GStreamer thread, where an exception would only be printed."""
         try:
-            self._connect(pad, pipe, software)
-        except Exception:  # noqa: BLE001
-            LOG.exception("Tile %d: could not play the stream", self.tile.index + 1)
-            loop.call_soon_threadsafe(ended.set)
+            self._connect(pad, src.get_parent(), software)
+        except Exception as exc:  # noqa: BLE001
+            loop.call_soon_threadsafe(self._end, f"could not play the stream: {exc!r}")
 
     def _connect(self, pad, pipe, software: bool) -> None:
         s = pad.get_current_caps().get_structure(0)
@@ -104,16 +107,25 @@ class GstPlayer:
         pad.link(part.get_static_pad("sink"))
         part.sync_state_with_parent()
 
-    def _on_message(self, _bus, msg, loop, ended: asyncio.Event):
-        """Runs on a GStreamer thread."""
-        if msg.type in (Gst.MessageType.ERROR, Gst.MessageType.EOS):
-            why = msg.parse_error()[0].message if msg.type == Gst.MessageType.ERROR else "end of stream"
-            if not ended.is_set():
-                LOG.info("Tile %d: %s", self.tile.index + 1, why)
-                if self.surface and self.name:
-                    self.surface.set_label(f"{self.name} - no video")
-            loop.call_soon_threadsafe(ended.set)
-        return Gst.BusSyncReply.DROP
+    def _read_bus(self) -> None:
+        """Runs on the event loop. (A bus sync handler would leak: Python cannot drop a message correctly.)"""
+        bus = self.pipe.get_bus()
+        while msg := bus.pop():
+            if msg.type == Gst.MessageType.ERROR:
+                self._end(msg.parse_error()[0].message)
+            elif msg.type == Gst.MessageType.EOS:
+                self._end("end of stream")
+
+    def _check_start(self) -> None:
+        if not self.pipe.get_by_name("vsink"):
+            self._end("the stream opened, but no video came")
+
+    def _end(self, why: str) -> None:
+        if not self._ended.is_set():
+            LOG.info("Tile %d: %s", self.tile.index + 1, why)
+            if self.name:
+                self.surface.set_label(f"{self.name} - no video")
+            self._ended.set()
 
     async def ended(self) -> None:
         await self._ended.wait()
@@ -127,8 +139,13 @@ class GstPlayer:
     async def _stop(self) -> None:
         pipe, self.pipe = self.pipe, None
         if pipe:
+            loop = asyncio.get_running_loop()
+            loop.remove_reader(self._bus_fd)
+            self._no_start.cancel()
             # Can wait on the network and on the main thread, so it must not block the event loop.
-            await asyncio.get_running_loop().run_in_executor(None, pipe.set_state, Gst.State.NULL)
+            self._stopping = loop.run_in_executor(None, pipe.set_state, Gst.State.NULL)
+        if self._stopping:  # also when the caller before us was cancelled: the surface must outlive the pipeline
+            await asyncio.shield(self._stopping)
 
     async def close(self) -> None:
         await self._stop()
