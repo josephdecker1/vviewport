@@ -29,6 +29,10 @@ def cmd_run(args) -> int:
     logging.basicConfig(level=getattr(logging, cfg.log_level.upper(), logging.INFO),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+    if cfg.display.backend == "window":
+        from .macwindow import MacWindow
+
+        return MacWindow(cfg).run()
     return asyncio.run(App(cfg).run())
 
 

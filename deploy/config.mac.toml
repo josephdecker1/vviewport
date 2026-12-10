@@ -1,15 +1,13 @@
-# Virtual Viewport settings for a test run on macOS. Checked on an M1 Pro with mpv 0.42
+# Virtual Viewport settings for a test run on macOS. Checked on an M1 Pro
 # and a UDM Pro on 2026-12-09.
 # Run from the virtual-viewport folder:
-#   python3 -m vviewport -c deploy/config.mac.toml run
-# Fill in the four values marked FILL IN. Find them with:
+#   uv venv && uv pip install -e ".[mac]"
+#   .venv/bin/vviewport -c deploy/config.mac.toml run
+# The first start after an install takes 2 to 3 minutes, because macOS checks every new GStreamer file.
+# Fill in the three values marked FILL IN. Find them with:
 #   ipconfig getifaddr en0              (Wi-Fi IP; try en1 if this is empty)
 #   ifconfig en0 | grep ether           (Wi-Fi MAC)
-#   system_profiler SPDisplaysDataType | grep Resolution   (screen size in physical pixels)
-# Keep the display awake: mpv hangs if a tile opens while the display sleeps. Run it under
-# "caffeinate -d".
-# The code reads Linux-only files for the IP, MAC and screen size, so on a Mac
-# they must be set here. Without a MAC it uses a dummy one.
+# The code reads Linux-only files for the IP and MAC, so on a Mac they must be set here. Without a MAC it uses a dummy one.
 
 mode = "adopt"
 state_dir = ".vviewport-state"   # made inside the folder you run it from
@@ -24,14 +22,12 @@ mac = "AA:BB:CC:DD:EE:FF"     # FILL IN: the MAC of that interface
 host = "192.168.1.1"          # FILL IN: your UniFi console IP. Only it may adopt this Mac.
 
 [display]
-backend = "mpv"               # "log" = no video, only log what would play
-width = 3456                  # FILL IN: physical pixels, not the "looks like" size
-height = 2170                 # FILL IN: physical height minus the menu bar (2234 - 64 here). Hide the Dock, or subtract it too
+backend = "window"            # one window for all tiles. "log" = no video, only log what would play
+width = 1920                  # the shape of the wall and how large a stream each tile asks for.
+height = 1080                 # The window itself can have any size.
 quality = "auto"
 decode_budget = 248832000     # 4x the Pi 3 limit. Apple silicon has headroom.
 max_stream_pixels = 0         # no size limit on a Mac
 h265 = "hardware"             # Macs decode H.265 in hardware
-hwdec = "videotoolbox"
 show_names = true
 gap = 2
-mpv_args = ["--vo=gpu"]
