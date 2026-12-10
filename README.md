@@ -56,8 +56,8 @@ There are three ways to show them (`[display] backend`):
 | Discovery answer | Checked. Byte-exact against two frames captured from a real Viewport (before and after adoption). |
 | Adoption API and logins | From the spec. Checked against the fake Protect. |
 | Control channel headers and messages | From the spec. Checked against the fake Protect. |
-| Runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
-| The Pi's screen (`kms`) | Checked on the Linux kernel's virtual display, by reading the screen back: 16 tiles, names, an offline camera, 40 live view changes. That display cannot scale and has no video decoder, so both are unchecked. Not run on a Pi. |
+| The X and mpv version runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
+| The Pi's screen (`kms`) | Checked on the Linux kernel's virtual display, by reading the screen back: 16 tiles, names, an offline camera, 40 live view changes. The install script and the service also ran in a container with the files of Raspberry Pi OS Lite of 2026-12-09. That display cannot scale and has no video decoder, so both are unchecked. Not run on a Pi. |
 | mpv tile windows and control | Checked on a virtual X screen with mpv 0.37. Bookworm has mpv 0.35. Not run on a Pi. |
 | When the device counts itself as adopted | Checked on a UDM Pro. No adoption loop. vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. |
 | Asking for Medium or Low streams (channel 1 or 2) | Medium checked on a UDM Pro. Low is not tested. If Protect refuses, vviewport falls back to channel 0. |

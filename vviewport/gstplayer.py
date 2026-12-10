@@ -40,6 +40,7 @@ class GstPlayer:
         self.pipe: Optional[Gst.Pipeline] = None
         self.name = ""
         self.volume = 100
+        self.sound_works = True
         self._ended = asyncio.Event()
         self._bus_fd = -1
         self._no_start: Optional[asyncio.TimerHandle] = None
@@ -64,7 +65,7 @@ class GstPlayer:
         src.set_property("protocols", "tcp")
         src.set_property("latency", 100)
         src.set_property("tcp-timeout", 10_000_000)  # microseconds
-        src.connect("select-stream", self._want_stream, audio)
+        src.connect("select-stream", self._want_stream, audio and self.sound_works)
         src.connect("pad-added", self._pad_added, software, loop)  # passing `pipe` here would keep it alive forever
         pipe.add(src)
         self.pipe = pipe
@@ -100,6 +101,7 @@ class GstPlayer:
             desc = (f"{depay} ! {parse} ! watchdog timeout={STALL_MS} ! {decoder} ! "
                     f"queue max-size-buffers=1 leaky=downstream ! {self.screen.sink} name=vsink sync=false")
         part = Gst.parse_bin_from_description(desc, True)
+        part.set_name(s.get_string("media"))
         pipe.add(part)  # first, so that stopping the pipeline also stops the parts
         sink, vol = part.get_by_name("vsink"), part.get_by_name("vol")
         if sink:
@@ -115,6 +117,10 @@ class GstPlayer:
         bus = self.pipe.get_bus()
         while msg := bus.pop():
             if msg.type == Gst.MessageType.ERROR:
+                sound = self.pipe.get_by_name("audio")
+                if sound and msg.src.has_as_ancestor(sound):  # for example a screen without speakers
+                    LOG.warning("Tile %d plays without sound from now on", self.tile.index + 1)
+                    self.sound_works = False
                 self._end(msg.parse_error()[0].message)
             elif msg.type == Gst.MessageType.EOS:
                 self._end("end of stream")

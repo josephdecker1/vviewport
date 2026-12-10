@@ -127,6 +127,8 @@ class Surface:
         self.text = (text, paper.write(x, y, t.w - 16, text))
 
     def clear(self) -> None:
+        """Black until the next stream. The old one may still send pictures."""
+        self.retry = float("inf")
         if self.plane:
             self.plane.hide()
 
@@ -165,7 +167,11 @@ class PiScreen:
 
     def run(self) -> int:
         Gst.init(None)
-        self.display = Display()
+        try:
+            self.display = Display()
+        except (OSError, RuntimeError) as exc:
+            LOG.error("%s", exc)
+            return 1  # systemd tries again, so the wall starts when the screen is switched on
         self.software_format = "NV12" if fourcc("NV12") in self.display.free[0].formats else "BGRx"
         self.cfg.display.width, self.cfg.display.height = self.display.width, self.display.height
         if not Gst.ElementFactory.find(HARDWARE):

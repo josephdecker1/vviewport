@@ -146,6 +146,21 @@ async def test_plays_video_and_only_asks_for_sound_when_needed(rtsp, audio, stre
 
 
 @pytest.mark.asyncio
+async def test_broken_sound_does_not_stop_the_video(rtsp):
+    """A screen without speakers, for example. The player starts again without sound."""
+    p, surface = await opened()
+    p.screen.audio_sink = "identity error-after=3 ! fakesink"
+    await play(p, f"{rtsp.url}/yard", audio=True)
+    async with asyncio.timeout(15):
+        await p.ended()
+    rtsp.setups.clear()
+    await play(p, f"{rtsp.url}/yard", audio=True)
+    await until(lambda: len(surface.frames) == 2 and surface.frames[1] > 20)
+    assert len(rtsp.setups) == 1 and surface.label == "Yard" and not p._ended.is_set()
+    await p.close()
+
+
+@pytest.mark.asyncio
 async def test_the_next_camera_replaces_the_one_before(rtsp):
     p, surface = await opened()
     await play(p, f"{rtsp.url}/yard")

@@ -4,6 +4,7 @@ Usage: pi_app.py <wall|hardware|full|refused|views> <rtsp url> [picture.ppm]. It
 what went wrong. It needs root. It reads back the picture that the display made and looks at the pixels.
 
 wall      Nine cameras, the third is offline. Eight play in their places with their names, the third says "no video".
+          Then the stream of the fifth ends. It must turn black, say "no video", and come back.
 hardware  The same with pictures in display memory, as the decoder of the Pi makes them. The first tile changes its
           camera a few times before. Nothing may be copied, and the decoder must get its memory back.
 full      Sixteen cameras, the most that Protect can show.
@@ -114,12 +115,13 @@ def snow(pic: Picture, t) -> list[bytes]:
 class Surface(piscreen.Surface):
     """Makes what the decoder of the Pi makes: pictures in a few blocks of display memory, used again and again."""
 
-    blocks, streams, waits, imports, torn = 6, 0, 0, 0, 0
+    blocks, streams, waits, torn = 6, [], 0, 0  # streams: pictures made, blocks registered, and blocks used, for each
 
     def attach(self, sink) -> None:
         super().attach(sink)
         self.free = []
-        Surface.streams += 1
+        self.count = [0, 0, set()]
+        Surface.streams.append(self.count)
 
     def _show(self, sample) -> None:
         buf, caps = sample.get_buffer(), sample.get_caps()
@@ -129,7 +131,8 @@ class Surface(piscreen.Surface):
             self.free.append(GstAllocators.drm_dumb_memory_export_dmabuf(dumb))
             self.idle = self.free[-1].mini_object.refcount
         # More holders than at the start: the display still reads this block.
-        memory = next((m for m in self.free if m.mini_object.refcount <= self.idle), None)
+        # The one used last comes first, because that is the one which may still be on the screen.
+        memory = next((m for m in reversed(self.free) if m.mini_object.refcount <= self.idle), None)
         if memory is None:
             Surface.waits += 1
             return
@@ -140,13 +143,15 @@ class Surface(piscreen.Surface):
             Surface.torn += 1
         with mmap.mmap(fd, buf.get_size()) as block:
             block[:] = buf.extract_dup(0, buf.get_size())
+        self.count[0] += 1
+        self.count[2].add(fd)
         out = Gst.Buffer.new()
         out.append_memory(memory)
         GstVideo.buffer_add_video_meta(out, 0, meta.format, meta.width, meta.height)
         super()._show(Gst.Sample.new(out, caps, None, None))
 
     def _picture(self, dmabuf, meta):
-        Surface.imports += 1
+        self.count[1] += 1
         return super()._picture(dmabuf, meta)
 
     def _copy(self, buf, meta):
@@ -221,6 +226,13 @@ class Agent:
     async def wall_(self) -> None:
         await self.wall.apply(view(9))
         await self.shows(9, dark=2)
+        tile = tiles(9, screen.display.width, screen.display.height, cfg.display.gap)[4]
+        pipe = next(r for r in self.wall.runners.values() if r.plan.tile.index == 4).player.pipe
+        pipe.get_bus().post(Gst.Message.new_eos(pipe))  # video still comes in, as after an error in the sound
+        await asyncio.sleep(0.5)
+        pic = Picture(screen.display)
+        check(set(bars(pic, tile)) == {"black"} and label(pic, tile, "Camera 4 - no video"), "an ended stream turns black")
+        await self.shows(9, dark=2)
 
     async def hardware(self) -> None:
         global maker
@@ -230,8 +242,9 @@ class Agent:
         await self.wall.apply(body)
         await asyncio.sleep(7)
         await self.wall_()
-        check(Surface.streams >= 8 + 3, f"{Surface.streams} streams")
-        check(Surface.imports == Surface.streams * Surface.blocks, f"{Surface.imports} memory blocks, each registered once")
+        streams = [(new, len(used)) for pictures, new, used in Surface.streams if pictures > 12]
+        check(len(streams) >= 8 + 2, f"{len(streams)} of {len(Surface.streams)} streams showed more than 12 pictures")
+        check(all(new == used for new, used in streams), f"registered and used memory blocks of each stream: {streams}")
         check(Surface.waits == 0, "the decoder always had free memory")
         query = Gst.Query.new_allocation(Gst.Caps.from_string("video/x-raw"), True)
         next(iter(self.wall.runners.values())).player.pipe.get_by_name("vsink").get_static_pad("sink").query(query)
