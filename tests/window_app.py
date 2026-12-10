@@ -8,7 +8,8 @@ views  Protect changes the live view many times, also while tiles still start. T
        view. A tile must be black when its camera is not there, and from the moment that its stream ends until it
        plays again. A tile that changes between three cameras never shows one under the name of another. Then the
        person quits the app.
-app    The whole app with a small stand-in for Protect: adoption, four tiles, and a clean stop on SIGTERM.
+app    The whole app as a person starts it, with deploy/config.mac.toml and a small stand-in for Protect: adoption,
+       four tiles, and a clean stop on SIGTERM.
 
 The window is on top but almost invisible.
 """
@@ -18,6 +19,7 @@ import ctypes
 import logging
 import math
 import os
+import re
 import signal
 import ssl
 import sys
@@ -45,6 +47,7 @@ objc.classAddMethods(NSApplication, [objc.selector(lambda self, policy: True, se
 
 from fake_controller import CAM_A, CAM_B, CAM_C, FakeProtect  # noqa: E402
 from vviewport import macwindow  # noqa: E402
+from vviewport.__main__ import main  # noqa: E402
 from vviewport.config import Config  # noqa: E402
 from vviewport.display import Wall  # noqa: E402
 
@@ -164,7 +167,9 @@ class Agent:
     async def views(self) -> None:
         odd = macwindow.Picture(322, 3, "ITU_R_709_2", b"420v")  # macOS wants longer rows than 322 pixels
         want = [bytes([i + 1]) * 322 for i in range(5)]  # three rows of brightness, two of colors
-        odd.write(b"".join(w + b"rest" for w in want), (326, 326), (0, 3 * 326))
+        data = b"".join(w + b"rest" for w in want)
+        odd.write(0, data, 326, 0)
+        odd.write(1, data, 326, 3 * 326)
         pitch = macwindow.row_bytes(odd.ref, 0)
         check(pitch > 326 and rows(odd.memory, 0, 0, 3) + rows(odd.memory, 1, 0, 2) == want,
               f"a picture with rows of 326 bytes in memory with rows of {pitch}")
@@ -221,7 +226,7 @@ async def adopt_and_stop() -> None:
     async with aiohttp.ClientSession() as session:
         for _ in range(100):
             try:
-                async with session.post(f"https://127.0.0.1:{cfg.device.mgmt_port}/api/adopt", json=body, ssl=ctx) as r:
+                async with session.post(f"https://127.0.0.1:{sys.argv[3]}/api/adopt", json=body, ssl=ctx) as r:
                     status = r.status
                 break
             except aiohttp.ClientConnectionError:
@@ -256,8 +261,10 @@ def drag() -> set:
     return widths
 
 
-def build() -> None:
-    make_window()
+def build(self) -> None:
+    global win
+    win = self
+    make_window(self)
     win.window.setFrameAutosaveName_("")  # keep the place of the person's own window
     win.window.setLevel_(3)
     win.window.setAlphaValue_(0.02)
@@ -265,16 +272,19 @@ def build() -> None:
     win.window.orderFrontRegardless()
 
 
+make_window, macwindow.MacWindow._build = macwindow.MacWindow._build, build
+if story == "app":
+    folder = tempfile.TemporaryDirectory()
+    text = (Path(__file__).parents[1] / "deploy" / "config.mac.toml").read_text()
+    for key, value in {"state_dir": folder.name, "ip": "127.0.0.1", "mac": "02:11:22:33:44:55", "host": "127.0.0.1"}.items():
+        text, found = re.subn(f'(?m)^{key} = "[^"]*"', f'{key} = "{value}"', text)
+        check(found == 1, f"config.mac.toml has {key}")
+    config = Path(folder.name, "config.toml")
+    config.write_text(text.replace("[device]", f"[device]\nmgmt_port = {sys.argv[3]}\ndiscovery_port = {sys.argv[4]}"))
+    threading.Thread(target=lambda: asyncio.run(adopt_and_stop()), daemon=True).start()
+    sys.exit(main(["-c", str(config), "run"]))
 cfg = Config()
 cfg.display.decode_budget = 0
 win = macwindow.MacWindow(cfg)
-make_window, win._build = win._build, build
-if story == "app":
-    folder = tempfile.TemporaryDirectory()
-    cfg.state_dir, cfg.controller.host = folder.name, "127.0.0.1"
-    cfg.device.ip, cfg.device.mac = "127.0.0.1", "02:11:22:33:44:55"
-    cfg.device.mgmt_port, cfg.device.discovery_port = map(int, sys.argv[3:5])
-    threading.Thread(target=lambda: asyncio.run(adopt_and_stop()), daemon=True).start()
-else:
-    win.agent = Agent()
+win.agent = Agent()
 sys.exit(win.run())
