@@ -1,10 +1,13 @@
-# Virtual Viewport settings for a test run on macOS (not tested on a Mac yet).
+# Virtual Viewport settings for a test run on macOS. Checked on an M1 Pro with mpv 0.42
+# and a UDM Pro on 2026-12-09.
 # Run from the virtual-viewport folder:
 #   python3 -m vviewport -c deploy/config.mac.toml run
 # Fill in the four values marked FILL IN. Find them with:
 #   ipconfig getifaddr en0              (Wi-Fi IP; try en1 if this is empty)
 #   ifconfig en0 | grep ether           (Wi-Fi MAC)
-#   system_profiler SPDisplaysDataType | grep Resolution   (screen size)
+#   system_profiler SPDisplaysDataType | grep Resolution   (screen size in physical pixels)
+# Keep the display awake: mpv hangs if a tile opens while the display sleeps. Run it under
+# "caffeinate -d".
 # The code reads Linux-only files for the IP, MAC and screen size, so on a Mac
 # they must be set here. Without a MAC it uses a dummy one.
 
@@ -22,8 +25,8 @@ host = "192.168.1.1"          # FILL IN: your UniFi console IP. Only it may adop
 
 [display]
 backend = "mpv"               # "log" = no video, only log what would play
-width = 1920                  # FILL IN: screen width in points (the "looks like" size)
-height = 1080                 # FILL IN: screen height
+width = 3456                  # FILL IN: physical pixels, not the "looks like" size
+height = 2170                 # FILL IN: physical height minus the menu bar and the Dock (2234 - 64 here)
 quality = "auto"
 decode_budget = 248832000     # 4x the Pi 3 limit. Apple silicon has headroom.
 max_stream_pixels = 0         # no size limit on a Mac

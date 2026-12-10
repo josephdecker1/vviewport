@@ -156,6 +156,9 @@ class MpvPlayer:
         while not self.events.empty():
             self.events.get_nowait()
         await self._cmd("set_property", "hwdec", "no" if software else self.cfg.hwdec)
+        # A muted tile must not play the audio track at all. mpv follows the audio clock even when muted, and
+        # some cameras' video clock runs faster than their audio clock, so the picture falls behind for good.
+        await self._cmd("set_property", "aid", "auto" if audio else "no")
         await self._cmd("set_property", "mute", not audio)
         await self._cmd("set_property", "volume", volume)
         await self._cmd("set_property", "osd-msg1", name.replace("$", "$$"))

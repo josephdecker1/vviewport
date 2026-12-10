@@ -185,7 +185,6 @@ class TileRunner:
         self.pos = 0
         self.motion = asyncio.Event()
         self.task: Optional[asyncio.Task] = None
-        self._urls: dict[tuple[str, int], str] = {}
         self.current: Optional[str] = None
 
     def start(self) -> None:
@@ -205,12 +204,10 @@ class TileRunner:
             self.pos = self.plan.cameras.index(cam_id)
             self.motion.set()
 
-    async def _url(self, cam: str, refresh: bool) -> str:
+    async def _url(self, cam: str) -> str:
+        """Ask for a new address every time. Protect refuses one that is a few hours old."""
         cid = channel_for(self.wall.cameras.get(cam, {}), self.plan.channel or 0)
-        key = (cam, cid if cid is not None else 0)
-        if refresh or key not in self._urls:
-            self._urls[key] = await self.wall.resolver(cam, key[1])
-        return self._urls[key]
+        return await self.wall.resolver(cam, cid if cid is not None else 0)
 
     async def _run(self) -> None:
         p = self.plan
@@ -221,7 +218,7 @@ class TileRunner:
             self.current = cam
             info = self.wall.cameras.get(cam, {})
             try:
-                url = await self._url(cam, refresh=failures >= 2)
+                url = await self._url(cam)
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("Tile %d: no stream for %s: %s", p.tile.index + 1, info.get("name", cam), exc)
                 failures += 1
