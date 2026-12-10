@@ -17,8 +17,9 @@ from .layouts import Tile
 for name in ("GstVideo", "GstAllocators", "GstApp"):
     gi.require_version(name, "1.0")
 from gi.repository import GstAllocators, GstVideo  # noqa: E402
-from gi.repository import GstApp  # noqa: E402,F401  (gives appsink its methods)
+from gi.repository import GstApp  # noqa: E402
 
+GstApp.AppSink  # gives appsink its methods. Here for the reason in gstplayer.py
 LOG = logging.getLogger(__name__)
 
 HARDWARE = "v4l2h264dec"

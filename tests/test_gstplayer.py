@@ -134,6 +134,34 @@ async def play(p, url, name="Yard", audio=False):
     await p.load(url, name=name, audio=audio, software=False, volume=0)
 
 
+def test_the_first_picture_makes_no_new_types():
+    """PyGObject makes a type when it is first used, and breaks it when two threads do that at the same moment.
+
+    Then a tile of the Pi stays black for 10 seconds. It came in one of three starts on a slow processor.
+    """
+    code = """
+import gi, vviewport.gstplayer
+gi.require_version("GstVideo", "1.0")
+from gi.repository import Gst, GstVideo
+def types():  # numbers and choices have a lock
+    real = [vars(getattr(m, "_introspection_module", m)) for m in (Gst, GstVideo)]
+    return {k for m in real for k, v in m.items() if isinstance(v, type) and not issubclass(v, int)}
+Gst.init(None)
+Gst.AllocationParams, Gst.Allocator, Gst.Segment  # only this test uses them
+before = types()
+caps = Gst.Caps.from_string("video/x-raw,format=NV12,width=64,height=32,framerate=30/1,colorimetry=bt709")
+buf = Gst.Buffer.new_allocate(None, 64 * 32 * 3 // 2, None)
+GstVideo.buffer_add_video_meta(buf, 0, GstVideo.VideoFormat.NV12, 64, 32)
+sample = Gst.Sample.new(buf, caps, None, None)
+meta, info = GstVideo.buffer_get_video_meta(sample.get_buffer()), GstVideo.VideoInfo.new_from_caps(sample.get_caps())
+print(meta.stride[0], info.colorimetry.range.value_nick, buf.peek_memory(0).size, caps.get_structure(0).get_name())
+print(sorted(types() - before))
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                         cwd=Path(__file__).parents[1])
+    assert run.stdout.splitlines() == ["64 16-235 3072 video/x-raw", "[]"], run.stdout + run.stderr
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("audio,streams", [(False, 1), (True, 2)])
 async def test_plays_video_and_only_asks_for_sound_when_needed(rtsp, audio, streams):
