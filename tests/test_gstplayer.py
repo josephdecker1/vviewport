@@ -73,7 +73,10 @@ class Screen:
 
 
 class Server:
-    """Serves /yard, /gate and, for the window, /cam0 to /cam8. Each one has video and sound."""
+    """Serves /yard, /gate and, for the window, /cam0 to /cam8. Each one has video and sound.
+
+    Each cam has a width of its own (320, 352, 384 ...), so that a picture shows from which camera it comes.
+    """
 
     def __init__(self):
         self.setups, self.media = [], deque(maxlen=9)  # a longer list would keep all old streams in memory
@@ -81,9 +84,9 @@ class Server:
         server.set_address("127.0.0.1")
         server.set_service("0")
         for path in ("yard", "gate", *(f"cam{i}" for i in range(9))):
-            factory = GstRtspServer.RTSPMediaFactory.new()
+            factory, width = GstRtspServer.RTSPMediaFactory.new(), 320 + 32 * int(path[3:] if path[:3] == "cam" else 0)
             factory.set_launch(
-                f"( videotestsrc is-live=true ! video/x-raw,width=320,height=240,framerate=15/1 ! valve name=valve ! "
+                f"( videotestsrc is-live=true ! video/x-raw,format=I420,width={width},height=240,framerate=15/1 ! valve name=valve ! "
                 f"videoconvert ! {ENC} ! h264parse ! rtph264pay name=pay0 pt=96 config-interval=1 "
                 f"audiotestsrc is-live=true ! audioconvert ! {AAC} ! aacparse ! rtpmp4gpay name=pay1 pt=97 )")
             factory.connect("media-configure", lambda _f, media: self.media.append(media))

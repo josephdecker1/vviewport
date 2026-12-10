@@ -17,13 +17,16 @@ from AppKit import (
     NSWindowOcclusionStateVisible, NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable,
     NSWindowStyleMaskResizable, NSWindowStyleMaskTitled,
 )
-from Foundation import NSActivityIdleDisplaySleepDisabled, NSNull, NSProcessInfo, NSTimer
+from Foundation import NSActivityIdleDisplaySleepDisabled, NSDictionary, NSNull, NSProcessInfo, NSTimer
 from PyObjCTools import AppHelper
 
 from .app import App
 from .config import Config
-from .gstplayer import Gst, GstPlayer
+from .gstplayer import Gst, GstPlayer, gi
 from .layouts import Tile
+
+gi.require_version("GstVideo", "1.0")
+from gi.repository import GstVideo  # noqa: E402
 
 LOG = logging.getLogger(__name__)
 
@@ -44,37 +47,65 @@ def on_main(fn, *args) -> Future:
     return fut
 
 
-IOSURFACE = ctypes.CDLL("/System/Library/Frameworks/IOSurface.framework/IOSurface")
-IOSURFACE.IOSurfaceGetBaseAddress.restype = ctypes.c_void_p
-IOSURFACE.IOSurfaceGetBaseAddress.argtypes = [ctypes.c_void_p]
-for lock in (IOSURFACE.IOSurfaceLock, IOSURFACE.IOSurfaceUnlock):
-    lock.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+def c_function(library: str, name: str, result, *args):
+    f = getattr(ctypes.CDLL(f"/System/Library/Frameworks/{library}.framework/{library}"), name)
+    f.restype, f.argtypes = result, args
+    return f
+
+
+def constant(name: str) -> ctypes.c_void_p:
+    return ctypes.c_void_p.in_dll(ctypes.CDLL("/System/Library/Frameworks/CoreVideo.framework/CoreVideo"), name)
+
+
+P, SIZE, U32 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32
+cv_create = c_function("CoreVideo", "CVPixelBufferCreate", ctypes.c_int, P, SIZE, SIZE, U32, P, P)
+cv_set = c_function("CoreVideo", "CVBufferSetAttachment", None, P, P, P, U32)
+cv_surface = c_function("CoreVideo", "CVPixelBufferGetIOSurface", P, P)
+cv_release = c_function("CoreVideo", "CVPixelBufferRelease", None, P)
+lock = c_function("IOSurface", "IOSurfaceLock", ctypes.c_int, P, U32, P)
+unlock = c_function("IOSurface", "IOSurfaceUnlock", ctypes.c_int, P, U32, P)
+address = c_function("IOSurface", "IOSurfaceGetBaseAddressOfPlane", P, P, SIZE)
+row_bytes = c_function("IOSurface", "IOSurfaceGetBytesPerRowOfPlane", SIZE, P, SIZE)
 
 
 class Picture:
-    """Memory that the macOS window server reads itself.
+    """Memory that the macOS window server reads itself, in the format of the decoder (NV12). macOS makes the colors.
 
     Not one of GStreamer's own sinks: glimagesink keeps about 0.1 MB for every stream start and can crash while a
     person resizes the window, and avsamplebufferlayersink crashes when a stream stops (both in 1.28.9).
     """
 
-    def __init__(self, width: int, height: int) -> None:
-        self.size, self.row = (width, height), width * 4
+    def __init__(self, width: int, height: int, matrix: str, kind: bytes) -> None:
         with objc.autorelease_pool():
-            self.memory = objc.lookUpClass("IOSurface").alloc().initWithProperties_({
-                "IOSurfaceWidth": width, "IOSurfaceHeight": height, "IOSurfaceBytesPerElement": 4,
-                "IOSurfacePixelFormat": int.from_bytes(b"BGRA", "big")})
-            self.pitch, self.ref = self.memory.bytesPerRow(), objc.pyobjc_id(self.memory)
+            options, made = NSDictionary.dictionaryWithDictionary_({"IOSurfaceProperties": {}}), P()
+            if cv_create(None, width, height, int.from_bytes(kind, "big"), objc.pyobjc_id(options), ctypes.byref(made)):
+                raise MemoryError(f"macOS gives no memory for a picture of {width}x{height}")
+            cv_set(made, constant("kCVImageBufferYCbCrMatrixKey"), constant(f"kCVImageBufferYCbCrMatrix_{matrix}"), 1)
+            self.ref = cv_surface(made)
+            self.memory = objc.objc_object(c_void_p=self.ref)
+            cv_release(made)
+        self.rows = height, (height + 1) // 2
 
-    def write(self, data: bytes) -> None:
-        IOSURFACE.IOSurfaceLock(self.ref, 0, None)
-        to = IOSURFACE.IOSurfaceGetBaseAddress(self.ref)
-        if self.pitch == self.row:
-            ctypes.memmove(to, data, self.row * self.size[1])
-        else:
-            for y in range(self.size[1]):
-                ctypes.memmove(to + y * self.pitch, data[y * self.row:(y + 1) * self.row], self.row)
-        IOSURFACE.IOSurfaceUnlock(self.ref, 0, None)
+    def planes(self) -> list[tuple[memoryview, int]]:
+        """Brightness and colors, each with the bytes from row to row. Only while the memory is locked."""
+        out = []
+        for i, rows in enumerate(self.rows):
+            pitch = row_bytes(self.ref, i)
+            out.append((memoryview((ctypes.c_ubyte * (pitch * rows)).from_address(address(self.ref, i))).cast("B"), pitch))
+        return out
+
+    def write(self, data, strides, offsets) -> None:
+        lock(self.ref, 0, None)
+        try:
+            for (to, pitch), rows, stride, at in zip(self.planes(), self.rows, strides, offsets):
+                if stride == pitch:
+                    to[:] = data[at:at + pitch * rows]
+                else:
+                    n = min(stride, pitch)
+                    for y in range(rows):
+                        to[y * pitch:y * pitch + n] = data[at + y * stride:at + y * stride + n]
+        finally:
+            unlock(self.ref, 0, None)
 
 
 class Surface:
@@ -97,25 +128,38 @@ class Surface:
         self.label.setFont_(NSFont.systemFontOfSize_weight_(12, 0.23))
         self.box.contentView().addSubview_(self.video)
         self.box.contentView().addSubview_(self.label)
-        self.pictures: list[Picture] = []
-        self.turn, self.live = 0, False
+        self.kind, self.pictures = None, []
+        self.turn, self.live, self.software = 0, False, None
 
     def attach(self, sink) -> None:
         """Runs on a GStreamer thread."""
-        self.live = True
+        self.live, self.software = True, sink.get_parent().get_by_name("software")
         sink.connect("new-sample", self._frame)
 
     def _frame(self, sink) -> Gst.FlowReturn:
         """Runs on a GStreamer thread for every picture."""
         sample = sink.emit("pull-sample")
         if sample:
-            s, buf = sample.get_caps().get_structure(0), sample.get_buffer()
-            size = s.get_value("width"), s.get_value("height")
-            if not self.pictures or self.pictures[0].size != size:
-                self.pictures = [Picture(*size) for _ in range(3)]  # on the screen, on its way, and being written
-            self.turn = (self.turn + 1) % 3
-            self.pictures[self.turn].write(buf.extract_dup(0, buf.get_size()))
-            AppHelper.callAfter(self._show, self.pictures[self.turn].memory)
+            buf, info = sample.get_buffer(), GstVideo.VideoInfo.new_from_caps(sample.get_caps())
+            color = info.colorimetry
+            # vtdec always makes limited range, and still says "full" when the camera sends that, as UniFi cameras do.
+            full = self.software and color.range == GstVideo.VideoColorRange(1)
+            old = color.matrix == GstVideo.VideoColorMatrix.BT601
+            kind = info.width, info.height, "ITU_R_601_4" if old else "ITU_R_709_2", b"420f" if full else b"420v"
+            if self.kind != kind:
+                # on the screen, on its way, and being written
+                self.kind, self.pictures = kind, [Picture(*kind) for _ in range(3)]
+            # The oldest one, or the next if macOS still reads that one, as when pictures come in a burst.
+            step = 2 if self.pictures[(self.turn + 1) % 3].memory.isInUse() else 1
+            self.turn = (self.turn + step) % 3
+            layout = GstVideo.buffer_get_video_meta(buf) or info
+            ok, mapped = buf.map(Gst.MapFlags.READ)
+            if ok:
+                try:
+                    self.pictures[self.turn].write(mapped.data, layout.stride, layout.offset)
+                finally:
+                    buf.unmap(mapped)
+                AppHelper.callAfter(self._show, self.pictures[self.turn].memory)
         return Gst.FlowReturn.OK
 
     def _show(self, memory) -> None:
@@ -192,7 +236,8 @@ class MacWindow:
     # ------------------------------------------------------------- called by GstPlayer
     @staticmethod
     def decoder(software) -> str:
-        return f"{software or 'vtdec'} ! videoconvert ! video/x-raw,format=BGRA"
+        return f"{software} name=software ! videoconvert ! video/x-raw,format=NV12" if software else \
+            "vtdec ! video/x-raw,format=NV12"
 
     async def add(self, tile: Tile) -> Surface:
         def make() -> Surface:
