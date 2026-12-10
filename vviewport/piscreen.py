@@ -43,6 +43,7 @@ class Surface:
         self.name, self.text = "", ("", 0)  # what the tile should say, and what it says with its width in pixels
         self.pictures: dict = {}  # the decoder uses the same few memory blocks again and again
         self.turn, self.stream, self.size, self.color = 0, None, (0, 0), {}
+        self.camera = None
         self.complained, self.retry = False, 0.0
         if self.plane:
             self.plane.refused = self._refused
@@ -50,6 +51,7 @@ class Surface:
     def attach(self, sink) -> None:
         """Runs on a GStreamer thread."""
         self.complained, self.retry = False, 0.0
+        self.camera = sink.get_parent().get_by_name("camera")
         sink.connect("propose-allocation", self._accept)
         sink.connect("new-sample", self._frame)
 
@@ -76,7 +78,7 @@ class Surface:
         stream = meta.width, meta.height, buf.pool
         if stream != self.stream:  # also when a camera starts again with the same size: new memory blocks
             self.stream, self.size, self.pictures = stream, stream[:2], {}
-            self.color = self._color(GstVideo.VideoInfo.new_from_caps(sample.get_caps()).colorimetry)
+            self.color = self._color(sample.get_caps())
         if GstAllocators.is_dmabuf_memory(memory):
             key = GstAllocators.dmabuf_memory_get_fd(memory)
             if key not in self.pictures:
@@ -88,8 +90,13 @@ class Surface:
         if self.text[0] != self.name and self.plane.on_screen:
             self._write(self.name)  # the display takes the pictures again after a refusal
 
-    def _color(self, c) -> dict:
+    def _color(self, caps) -> dict:
         """How the display chip must read the colors. The chip starts with limited BT.709."""
+        if self.camera:  # see PiScreen.decoder
+            said = self.camera.get_static_pad("sink").get_current_caps().get_structure(0).get_string("colorimetry")
+            caps = Gst.Caps.from_string(f"video/x-raw,format=NV12,width={self.size[0]},height={self.size[1]},"
+                                        f"framerate=1/1{',colorimetry=' + said if said else ''}")
+        c = GstVideo.VideoInfo.new_from_caps(caps).colorimetry
         old, full = c.matrix == GstVideo.VideoColorMatrix.BT601, c.range == GstVideo.VideoColorRange(1)
         return {**self.plane.choice("COLOR_ENCODING", "ITU-R BT.601 YCbCr" if old else "ITU-R BT.709 YCbCr"),
                 **self.plane.choice("COLOR_RANGE", "YCbCr full range" if full else "YCbCr limited range")}
@@ -142,6 +149,8 @@ class Surface:
             self.retry, self.stream, self.pictures = float("inf"), None, {}
             if self.plane:
                 self.plane.hide()
+            if self.text[0] != self.name:
+                self._write(self.name)
 
     def _refused(self, why: str) -> None:
         """For example when all tiles together are too much for the display chip."""
@@ -149,7 +158,7 @@ class Surface:
             if not self.plane or self.retry == float("inf"):
                 return  # the stream ended in the meantime
             self.plane.hide()  # an old picture must not look like live video. It also holds memory of the chip.
-            self._write(f"{self.name} - cannot be shown")
+            self._write(f"{self.name} - cannot be shown".lstrip(" -"))
             self.retry = time.monotonic() + RETRY
             if not self.complained:
                 self.complained = True
@@ -157,10 +166,11 @@ class Surface:
                             self.tile.index + 1, *self.size, why)
 
     def close(self) -> None:
-        self.set_label("")
-        if self.plane:
-            self.display.give(self.plane)
-            self.plane = None
+        with self.lock:
+            self.set_label("")
+            if self.plane:
+                self.display.give(self.plane)
+                self.plane = None
 
 
 class PiScreen:
@@ -175,7 +185,10 @@ class PiScreen:
 
     def decoder(self, software: Optional[str]) -> str:
         if not software and Gst.ElementFactory.find(HARDWARE):
-            return f"{HARDWARE} capture-io-mode=dmabuf ! video/x-raw,format=NV12"
+            # The decoder cannot say "full range", which is what UniFi cameras send, and takes no stream with colors
+            # that it does not know. So it always hears the same, and Surface._color reads what the camera says.
+            return (f'capssetter name=camera caps="video/x-h264,colorimetry=bt709" ! '
+                    f"{HARDWARE} capture-io-mode=dmabuf ! video/x-raw,format=NV12")
         return f"{software or 'avdec_h264'} ! videoconvert ! video/x-raw,format={self.software_format}"
 
     async def add(self, tile: Tile) -> Surface:

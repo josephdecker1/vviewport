@@ -154,8 +154,8 @@ The journal shows your console's name and IP. It does not show passwords or the 
 
 ### If the video stays black
 
-First check the camera in Protect. An offline camera shows its name on a black tile, and vviewport tries it
-again every 30 seconds or so. RTSP does not need to be on: a camera with RTSP off played on a UDM Pro.
+First check the camera in Protect. A tile whose stream does not play says "no video", and vviewport tries it
+again every 30 seconds or so. If all tiles say it, look in `journalctl -u vviewport` for a missing decoder. RTSP does not need to be on: a camera with RTSP off played on a UDM Pro.
 
 A tile that says "cannot be shown" gets video, but the display refused it. Usually all tiles together are too much.
 `journalctl -u vviewport` shows the reason.
@@ -204,7 +204,7 @@ it in Protect, not by assigning it to the device.
 | `deploy/` | Install script, systemd units, X session, example config |
 
 Run the tests with `python3 -m pytest` after `uv pip install -e ".[test]"`. With `.[mac,test]` the tests also play
-real video from a small RTSP server on your machine. On a Mac two tests also use the real
+real video from a small RTSP server on your machine. On a Mac three tests also use the real
 window, almost invisible and with no Dock icon, so keep the screen on. The tests of the Pi's screen run as root on a
 Linux machine with the `vkms` driver (16 overlays and writeback).
 
