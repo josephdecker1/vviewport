@@ -17,16 +17,13 @@ from AppKit import (
     NSWindowOcclusionStateVisible, NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable,
     NSWindowStyleMaskResizable, NSWindowStyleMaskTitled,
 )
-from Foundation import NSActivityIdleDisplaySleepDisabled, NSOperationQueue, NSProcessInfo, NSTimer
+from Foundation import NSActivityIdleDisplaySleepDisabled, NSNull, NSProcessInfo, NSTimer
 from PyObjCTools import AppHelper
 
 from .app import App
 from .config import Config
-from .gstplayer import Gst, GstPlayer, gi
+from .gstplayer import Gst, GstPlayer
 from .layouts import Tile
-
-gi.require_version("GstVideo", "1.0")
-from gi.repository import GstVideo  # noqa: E402
 
 LOG = logging.getLogger(__name__)
 
@@ -47,21 +44,37 @@ def on_main(fn, *args) -> Future:
     return fut
 
 
-def repair_glimagesink() -> None:
-    """Stop glimagesink from crashing the app while a person drags the window edge.
+IOSURFACE = ctypes.CDLL("/System/Library/Frameworks/IOSurface.framework/IOSurface")
+IOSURFACE.IOSurfaceGetBaseAddress.restype = ctypes.c_void_p
+IOSURFACE.IOSurfaceGetBaseAddress.argtypes = [ctypes.c_void_p]
+for lock in (IOSURFACE.IOSurfaceLock, IOSURFACE.IOSurfaceUnlock):
+    lock.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
 
-    Its view (GstGLNSView) asks AppKit for `visibleRect` from a video thread. AppKit caches that value in the view
-    tree, and aborts when the main thread resizes the tree at that moment. Here the view is always fully visible,
-    so `bounds` is the same answer, and AppKit caches nothing for it.
+
+class Picture:
+    """Memory that the macOS window server reads itself.
+
+    Not one of GStreamer's own sinks: glimagesink keeps about 0.1 MB for every stream start and can crash while a
+    person resizes the window, and avsamplebufferlayersink crashes when a stream stops (both in 1.28.9).
     """
-    rt = ctypes.CDLL("/usr/lib/libobjc.dylib")
-    for name in ("objc_getClass", "sel_registerName", "class_getMethodImplementation"):
-        getattr(rt, name).restype = ctypes.c_void_p
-    rt.class_getMethodImplementation.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    rt.class_addMethod.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
-    view = rt.objc_getClass(b"GstGLNSView")
-    bounds = rt.class_getMethodImplementation(view, rt.sel_registerName(b"bounds"))
-    rt.class_addMethod(view, rt.sel_registerName(b"visibleRect"), bounds, b"{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+
+    def __init__(self, width: int, height: int) -> None:
+        self.size, self.row = (width, height), width * 4
+        with objc.autorelease_pool():
+            self.memory = objc.lookUpClass("IOSurface").alloc().initWithProperties_({
+                "IOSurfaceWidth": width, "IOSurfaceHeight": height, "IOSurfaceBytesPerElement": 4,
+                "IOSurfacePixelFormat": int.from_bytes(b"BGRA", "big")})
+            self.pitch, self.ref = self.memory.bytesPerRow(), objc.pyobjc_id(self.memory)
+
+    def write(self, data: bytes) -> None:
+        IOSURFACE.IOSurfaceLock(self.ref, 0, None)
+        to = IOSURFACE.IOSurfaceGetBaseAddress(self.ref)
+        if self.pitch == self.row:
+            ctypes.memmove(to, data, self.row * self.size[1])
+        else:
+            for y in range(self.size[1]):
+                ctypes.memmove(to + y * self.pitch, data[y * self.row:(y + 1) * self.row], self.row)
+        IOSURFACE.IOSurfaceUnlock(self.ref, 0, None)
 
 
 class Surface:
@@ -74,17 +87,44 @@ class Surface:
         self.box.setBorderWidth_(0)
         self.box.setContentViewMargins_((0, 0))
         self.box.setFillColor_(NSColor.blackColor())
-        self.video = NSView.alloc().init()
+        self.video, self.layer = NSView.alloc().init(), objc.lookUpClass("CALayer").layer()
+        self.layer.setContentsGravity_("resizeAspect")
+        self.layer.setActions_({"contents": NSNull.null()})  # or macOS fades from each picture to the next one
+        self.video.setLayer_(self.layer)
+        self.video.setWantsLayer_(True)
         self.label = NSTextField.labelWithString_("")
         self.label.setTextColor_(NSColor.whiteColor())
         self.label.setFont_(NSFont.systemFontOfSize_weight_(12, 0.23))
         self.box.contentView().addSubview_(self.video)
         self.box.contentView().addSubview_(self.label)
-        self.handle = objc.pyobjc_id(self.video)
+        self.pictures: list[Picture] = []
+        self.turn, self.live = 0, False
 
     def attach(self, sink) -> None:
-        repair_glimagesink()  # here, because the class only exists once the sink is loaded
-        GstVideo.VideoOverlay.set_window_handle(sink, self.handle)
+        """Runs on a GStreamer thread."""
+        self.live = True
+        sink.connect("new-sample", self._frame)
+
+    def _frame(self, sink) -> Gst.FlowReturn:
+        """Runs on a GStreamer thread for every picture."""
+        sample = sink.emit("pull-sample")
+        if sample:
+            s, buf = sample.get_caps().get_structure(0), sample.get_buffer()
+            size = s.get_value("width"), s.get_value("height")
+            if not self.pictures or self.pictures[0].size != size:
+                self.pictures = [Picture(*size) for _ in range(3)]  # on the screen, on its way, and being written
+            self.turn = (self.turn + 1) % 3
+            self.pictures[self.turn].write(buf.extract_dup(0, buf.get_size()))
+            AppHelper.callAfter(self._show, self.pictures[self.turn].memory)
+        return Gst.FlowReturn.OK
+
+    def _show(self, memory) -> None:
+        self.layer.setContents_(memory if self.live else None)
+
+    def clear(self) -> None:
+        """Black until the next stream. The old one may still send pictures."""
+        self.live = False
+        AppHelper.callAfter(self._show, None)
 
     def set_label(self, text: str) -> None:
         def apply() -> None:
@@ -99,12 +139,8 @@ class Surface:
         self.video.setFrame_(self.box.contentView().bounds())
         self.label.setFrameOrigin_((8, 6))
 
-    def clear(self) -> None:
-        pass  # glimagesink takes its picture away when the pipeline stops
-
     def close(self) -> None:
-        # GStreamer puts work for this view on the main queue, without a reference to the view. This goes behind it.
-        NSOperationQueue.mainQueue().addOperationWithBlock_(lambda: self.screen.remove(self))
+        AppHelper.callAfter(self.screen.remove, self)
 
 
 def dock_icon() -> NSImage:
@@ -140,11 +176,7 @@ class Delegate(NSObject):
 class MacWindow:
     """The screen for GstPlayer: which decoder and sink to use, and a place for each tile."""
 
-    @staticmethod
-    def decoder(software) -> str:
-        return software or "vtdec"
-
-    sink = "glimagesink"
+    sink = "appsink emit-signals=true max-buffers=1 drop=true"
     audio_sink = "osxaudiosink"
 
     def __init__(self, cfg: Config) -> None:
@@ -158,6 +190,10 @@ class MacWindow:
         self.awake = None
 
     # ------------------------------------------------------------- called by GstPlayer
+    @staticmethod
+    def decoder(software) -> str:
+        return f"{software or 'vtdec'} ! videoconvert ! video/x-raw,format=BGRA"
+
     async def add(self, tile: Tile) -> Surface:
         def make() -> Surface:
             s = Surface(self, tile)

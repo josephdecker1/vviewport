@@ -1,6 +1,7 @@
 """GstPlayer and the macOS window against real RTSP servers on this machine. Skipped where GStreamer is not installed."""
 
 import asyncio
+import socket
 import subprocess
 import sys
 import threading
@@ -177,7 +178,7 @@ async def test_the_next_camera_replaces_the_one_before(rtsp):
 async def test_a_stopped_stream_leaves_nothing_behind(rtsp):
     """Every stream that stays in memory keeps its sockets open. After about 500 no camera can connect."""
     p, surface = await opened()
-    alive = set()
+    alive, good = set(), 0
     for i, path in enumerate(("yard", "nothing", "gate", "nothing", "yard")):
         await play(p, f"{rtsp.url}/{path}")
         alive.add(i)
@@ -185,8 +186,8 @@ async def test_a_stopped_stream_leaves_nothing_behind(rtsp):
         if path == "nothing":
             await p.ended()
         else:
-            streams = len(surface.frames)
-            await until(lambda: len(surface.frames) > streams - 1 and surface.frames and surface.frames[-1] > 3)
+            good += 1
+            await until(lambda: len(surface.frames) == good and surface.frames[-1] > 3)
     await p.close()
     await until(lambda: not alive)
 
@@ -267,12 +268,33 @@ async def test_a_server_that_says_play_but_sends_nothing_ends(monkeypatch, hang_
     server.close()
 
 
+def free_port(kind) -> str:
+    with socket.socket(socket.AF_INET, kind) as s:
+        s.bind(("127.0.0.1", 0))
+        return str(s.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def other_server():
+    """An RTSP server in a process of its own, so that it does not wait for this one."""
+    server = subprocess.Popen([sys.executable, __file__], stdout=subprocess.PIPE, text=True)
+    yield server.stdout.readline().strip()
+    server.terminate()
+    server.wait(10)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="the window is macOS only")
-@pytest.mark.parametrize("story", ["drag", "views"])
-def test_the_window_survives(rtsp, story):
+@pytest.mark.parametrize("story", ["drag", "views", "app"])
+def test_the_window(other_server, story):
     """The stories are in window_app.py."""
     pytest.importorskip("AppKit")
-    run = subprocess.run([sys.executable, Path(__file__).with_name("window_app.py"), story, rtsp.url],
-                         capture_output=True, text=True, timeout=90)
+    run = subprocess.run([sys.executable, Path(__file__).with_name("window_app.py"), story, other_server,
+                          free_port(socket.SOCK_STREAM), free_port(socket.SOCK_DGRAM)],
+                         capture_output=True, text=True, timeout=180)
     assert run.returncode == 0 and "PASSED" in run.stdout, \
         f"exit {run.returncode}\n{run.stdout[-3000:]}\n{run.stderr[-3000:]}"
+
+
+if __name__ == "__main__":
+    print(Server().url, flush=True)
+    GLib.MainLoop().run()

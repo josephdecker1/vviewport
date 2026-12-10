@@ -99,7 +99,11 @@ def label(pic: Picture, t, text: str) -> bool:
     font = screen.display.paper.font
     x, y = t.x + 8, t.y + t.h - font.height - 8
     want = font.rows(text, b"\xff" * 4, b"\0\0\0\xff")
-    return pic.part(x, y, len(want[0]) // 4, font.height) == want
+    width, paper = len(want[0]) // 4, screen.display.paper
+    for line in range(y, y + font.height):  # nothing behind it, as after a longer text
+        if any(paper.map[line * paper.pitch + (x + width) * paper.px:line * paper.pitch + (t.x + t.w) * paper.px]):
+            return False
+    return pic.part(x, y, width, font.height) == want
 
 
 def empty_border(pic: Picture, t) -> bool:
@@ -282,7 +286,8 @@ class Agent:
         piscreen.fit = fit
         await self.shows(9, dark=-1)
         # The next camera needs a long time to answer. The picture of the last one must not stand under its name.
-        silent = await asyncio.start_server(lambda _r, _w: None, "127.0.0.1", 0)
+        calls = []  # a writer that nobody holds closes the connection
+        silent = await asyncio.start_server(lambda _r, w: calls.append(w), "127.0.0.1", 0)
         await load(f"rtsp://127.0.0.1:{silent.sockets[0].getsockname()[1]}/x")
         await asyncio.sleep(0.5)
         tile, pic = player.tile, Picture(d)
