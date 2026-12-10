@@ -5,7 +5,8 @@ what went wrong. After each step every tile must be in its place, with its own n
 
 drag   A person drags the window edge while nine tiles play, then closes the window.
 views  Protect changes the live view many times, also while tiles still start. The window must show exactly the last
-       view, and a camera that is not there must be black. Then the person quits the app.
+       view. A tile must be black when its camera is not there, and from the moment that its stream ends until it
+       plays again. Then the person quits the app.
 app    The whole app with a small stand-in for Protect: adoption, four tiles, and a clean stop on SIGTERM.
 
 The window is on top but almost invisible.
@@ -32,9 +33,11 @@ from AppKit import (
     NSApp, NSApplication, NSApplicationActivationPolicyAccessory, NSEvent, NSEventTypeLeftMouseDown,
     NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp, NSMakePoint, NSWindowOcclusionStateVisible,
 )
+from Foundation import NSBundle
 from PyObjCTools import AppHelper
 
-# Stay out of the Dock. GStreamer and MacWindow both ask for an icon later, so refuse that.
+# Stay out of the Dock, from the first moment. GStreamer and MacWindow both ask for an icon later, so refuse that.
+NSBundle.mainBundle().infoDictionary()["LSUIElement"] = "1"
 NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
 objc.classAddMethods(NSApplication, [objc.selector(lambda self, policy: True, selector=b"setActivationPolicy:",
                                                    signature=NSApplication.setActivationPolicy_.signature)])
@@ -84,6 +87,8 @@ def look(names: list[str]) -> list[str]:
         if text != name or s.label.frame().size.width < 5 * len(name) or s.label.superview() != s.video.superview():
             wrong.append(f"{n} says {text!r}, not {name!r}")
         memory = s.layer.contents()
+        if "no video" in text and memory is not None:
+            check(False, f"{n} says {text!r} and still shows a picture")
         now = memory and (memory.hash(), memory.seed())
         if "no video" in name:
             if memory is not None:
@@ -146,12 +151,23 @@ class Agent:
         AppHelper.callAfter(win.window.performClose_, None)
 
     async def views(self) -> None:
+        odd = macwindow.Picture(322, 3)  # macOS wants longer rows than 322 pixels
+        rows = [bytes([i + 1]) * 322 * 4 for i in range(3)]
+        odd.write(b"".join(rows))
+        top = macwindow.IOSURFACE.IOSurfaceGetBaseAddress(odd.ref)
+        check(odd.pitch > odd.row and [ctypes.string_at(top + i * odd.pitch, odd.row) for i in range(3)] == rows,
+              f"a picture with rows of {odd.row} bytes in memory with rows of {odd.pitch}")
         for gap in (0, 0.005, 0.02, 0.1, 0.2, 0.22, 0.24, 0.26, 0.28, 0.3, 0.2, 0.25, 0.3):
             await self.wall.apply(view(9))
             await asyncio.sleep(gap)
             await self.wall.apply(view(4))
             await asyncio.sleep(gap)
-        await shows([f"Cam {i}" for i in range(4)], "the last view")
+        names = [f"Cam {i}" for i in range(4)]
+        await shows(names, "the last view")
+        pipe = next(r for r in self.wall.runners.values() if r.plan.tile.index == 0).player.pipe
+        pipe.get_bus().post(macwindow.Gst.Message.new_eos(pipe))  # video still comes in, as after an error in the sound
+        await shows(["Cam 0 - no video", *names[1:]], "a stream that ended")
+        await shows(names, "and started again")
         last = view(4)
         last["liveview"]["slots"][1]["cameras"] = ["gone"]
         last["cameras"].append({**last["cameras"][0], "id": "gone", "name": "Gate"})
