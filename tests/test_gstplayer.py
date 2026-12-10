@@ -93,6 +93,9 @@ class Server:
             server.get_mount_points().add_factory(f"/{path}", factory)
         server.connect("client-connected", lambda _s, client: client.connect(
             "setup-request", lambda _c, ctx: self.setups.append(ctx.uri.abspath)))
+        threads = GstRtspServer.RTSPThreadPool.new()
+        threads.set_max_threads(-1)  # one per client. A client that hangs up at a bad moment can block its thread for good
+        server.set_thread_pool(threads)
         server.attach(None)
         self.server, self.url = server, f"rtsp://127.0.0.1:{server.get_bound_port()}"
 

@@ -86,24 +86,18 @@ class Picture:
             cv_release(made)
         self.rows = height, (height + 1) // 2
 
-    def planes(self) -> list[tuple[memoryview, int]]:
-        """Brightness and colors, each with the bytes from row to row. Only while the memory is locked."""
-        out = []
-        for i, rows in enumerate(self.rows):
-            pitch = row_bytes(self.ref, i)
-            out.append((memoryview((ctypes.c_ubyte * (pitch * rows)).from_address(address(self.ref, i))).cast("B"), pitch))
-        return out
-
-    def write(self, data, strides, offsets) -> None:
+    def write(self, plane: int, data, stride: int, at: int) -> None:
+        """Copy brightness (plane 0) or colors (plane 1), from `at` in `data`, with `stride` bytes from row to row."""
+        rows, pitch = self.rows[plane], row_bytes(self.ref, plane)
         lock(self.ref, 0, None)
         try:
-            for (to, pitch), rows, stride, at in zip(self.planes(), self.rows, strides, offsets):
-                if stride == pitch:
-                    to[:] = data[at:at + pitch * rows]
-                else:
-                    n = min(stride, pitch)
-                    for y in range(rows):
-                        to[y * pitch:y * pitch + n] = data[at + y * stride:at + y * stride + n]
+            to = memoryview((ctypes.c_ubyte * (pitch * rows)).from_address(address(self.ref, plane))).cast("B")
+            if stride == pitch:
+                to[:] = data[at:at + pitch * rows]
+            else:
+                n = min(stride, pitch)
+                for y in range(rows):
+                    to[y * pitch:y * pitch + n] = data[at + y * stride:at + y * stride + n]
         finally:
             unlock(self.ref, 0, None)
 
@@ -153,13 +147,17 @@ class Surface:
             step = 2 if self.pictures[(self.turn + 1) % 3].memory.isInUse() else 1
             self.turn = (self.turn + step) % 3
             layout = GstVideo.buffer_get_video_meta(buf) or info
-            ok, mapped = buf.map(Gst.MapFlags.READ)
-            if ok:
+            for plane in (0, 1):  # each alone, because vtdec keeps them apart and buf.map() would join them first
+                _, n, _, at = buf.find_memory(layout.offset[plane], 1)
+                block = buf.peek_memory(n)
+                ok, mapped = block.map(Gst.MapFlags.READ)
+                if not ok:
+                    return Gst.FlowReturn.OK
                 try:
-                    self.pictures[self.turn].write(mapped.data, layout.stride, layout.offset)
+                    self.pictures[self.turn].write(plane, mapped.data, layout.stride[plane], at)
                 finally:
-                    buf.unmap(mapped)
-                AppHelper.callAfter(self._show, self.pictures[self.turn].memory)
+                    block.unmap(mapped)
+            AppHelper.callAfter(self._show, self.pictures[self.turn].memory)
         return Gst.FlowReturn.OK
 
     def _show(self, memory) -> None:
