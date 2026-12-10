@@ -125,7 +125,7 @@ def test_the_decoder_of_the_pi(monkeypatch):
     monkeypatch.setattr(piscreen.Gst.ElementFactory, "find", lambda _name: True)
     screen = piscreen.PiScreen.__new__(piscreen.PiScreen)
     screen.software_format = "NV12"
-    assert screen.decoder(None) == ('capssetter name=camera caps="video/x-h264,colorimetry=bt709" ! '
+    assert screen.decoder(None) == ('capssetter name=camera caps="video/x-h264,colorimetry=bt709,profile=high" ! '
                                     "v4l2h264dec capture-io-mode=dmabuf ! video/x-raw,format={I420,NV12}")
     assert screen.decoder("avdec_h265") == "avdec_h265 ! videoconvert ! video/x-raw,format=NV12"
 

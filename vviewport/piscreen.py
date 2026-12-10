@@ -186,10 +186,10 @@ class PiScreen:
 
     def decoder(self, software: Optional[str]) -> str:
         if not software and Gst.ElementFactory.find(HARDWARE):
-            # The decoder cannot say "full range", which is what UniFi cameras send, and takes no stream with colors
-            # that it does not know. So it always hears the same, and Surface._color reads what the camera says.
-            # The driver starts with I420, and GStreamer before 1.26.4 gives no picture when it must change that.
-            return (f'capssetter name=camera caps="video/x-h264,colorimetry=bt709" ! '
+            # The decoder cannot say "full range", which is what UniFi cameras send, and takes no stream with colors or
+            # a profile that it does not list. So it always hears the same, and Surface._color reads what the camera
+            # says. The driver starts with I420, and GStreamer before 1.26.4 can give no picture when it must change that.
+            return (f'capssetter name=camera caps="video/x-h264,colorimetry=bt709,profile=high" ! '
                     f"{HARDWARE} capture-io-mode=dmabuf ! video/x-raw,format={{I420,NV12}}")
         return f"{software or 'avdec_h264'} ! videoconvert ! video/x-raw,format={self.software_format}"
 
