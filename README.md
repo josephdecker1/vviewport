@@ -57,7 +57,7 @@ There are three ways to show them (`[display] backend`):
 | Adoption API and logins | From the spec. Checked against the fake Protect. |
 | Control channel headers and messages | From the spec. Checked against the fake Protect. |
 | The X and mpv version runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
-| The Pi's screen (`kms`) | Checked on the Linux kernel's virtual display, by reading the screen back: 16 tiles, names, an offline camera, 40 live view changes. The install script and the service also ran in a container with the files of Raspberry Pi OS Lite of 2026-12-09. That display takes 32-bit pictures only, cannot scale, and has no video decoder. So the Pi's decoder, scaling, the NV12 picture format, the colors and the 16-bit text are unchecked on a screen. Their numbers have a test. Not run on a Pi. |
+| The Pi's screen (`kms`) | Checked on the Linux kernel's virtual display, by reading the screen back: 16 tiles, names, an offline camera, 40 live view changes. The install script and the service also ran in a container with the files of Raspberry Pi OS Lite of 2026-12-09. That display takes 32-bit pictures only, cannot scale, and has no video decoder. So scaling, the picture format of the decoder (I420), the colors and the 16-bit text are unchecked on a screen. Their numbers have a test. GStreamer's element for the Pi's decoder ran on a stand-in driver that does not decode. Not run on a Pi. |
 | mpv tile windows and control | Checked on a virtual X screen with mpv 0.37. Bookworm has mpv 0.35. Not run on a Pi. |
 | When the device counts itself as adopted | Checked on a UDM Pro. No adoption loop. vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. |
 | Asking for Medium or Low streams (channel 1 or 2) | Medium checked on a UDM Pro. Low is not tested. If Protect refuses, vviewport falls back to channel 0. |
@@ -206,7 +206,7 @@ it in Protect, not by assigning it to the device.
 Run the tests with `python3 -m pytest` after `uv pip install -e ".[test]"`. With `.[mac,test]` the tests also play
 real video from a small RTSP server on your machine. On a Mac three tests also use the real
 window, almost invisible and with no Dock icon, so keep the screen on. The tests of the Pi's screen run as root on a
-Linux machine with the `vkms` driver (16 overlays and writeback).
+Linux machine with the `vkms` driver (16 overlays and writeback). One of them also needs a V4L2 decoder for H.264.
 
 ## License
 

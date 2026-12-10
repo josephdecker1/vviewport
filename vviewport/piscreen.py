@@ -23,7 +23,8 @@ LOG = logging.getLogger(__name__)
 
 HARDWARE = "v4l2h264dec"
 RETRY = 10  # seconds. After a refusal the chip gets the tiles one by one, which slows down all of them
-FORMATS = {GstVideo.VideoFormat.NV12: "NV12", GstVideo.VideoFormat.BGRX: "XR24"}
+FORMATS = {GstVideo.VideoFormat.I420: "YU12", GstVideo.VideoFormat.NV12: "NV12",
+           GstVideo.VideoFormat.BGRX: "XR24"}
 
 
 def fit(tile: Tile, w: int, h: int) -> tuple[int, int, int, int]:
@@ -187,8 +188,9 @@ class PiScreen:
         if not software and Gst.ElementFactory.find(HARDWARE):
             # The decoder cannot say "full range", which is what UniFi cameras send, and takes no stream with colors
             # that it does not know. So it always hears the same, and Surface._color reads what the camera says.
+            # The driver starts with I420, and GStreamer before 1.26.4 gives no picture when it must change that.
             return (f'capssetter name=camera caps="video/x-h264,colorimetry=bt709" ! '
-                    f"{HARDWARE} capture-io-mode=dmabuf ! video/x-raw,format=NV12")
+                    f"{HARDWARE} capture-io-mode=dmabuf ! video/x-raw,format={{I420,NV12}}")
         return f"{software or 'avdec_h264'} ! videoconvert ! video/x-raw,format={self.software_format}"
 
     async def add(self, tile: Tile) -> Surface:

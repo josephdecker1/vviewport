@@ -1,4 +1,4 @@
-"""What the Pi's display chip is told, checked by numbers. The virtual display has no NV12, no colors and no 16-bit text."""
+"""What the Pi's display chip is told, checked by numbers. The virtual display has no I420 or NV12, no colors and no 16-bit text."""
 
 import gzip
 import struct
@@ -40,8 +40,16 @@ def test_a_picture_is_as_large_as_possible_in_the_middle_of_its_tile(w, h, place
     assert piscreen.fit(Tile(0, 100, 50, 640, 480), w, h) == place
 
 
+def test_the_three_parts_of_a_picture_of_the_decoder():
+    """640x360 as the decoder of the Pi makes it: 368 lines high, the two colors behind them."""
+    s = surface()
+    meta = SimpleNamespace(width=640, height=360, format=GstVideo.VideoFormat.I420, n_planes=3,
+                           stride=[640, 320, 320, 0], offset=[0, 235520, 294400, 0])
+    s._picture(5, meta)
+    assert s.display.lib.picture == (640, 360, 0x32315559, [45, 45, 45, 0], [640, 320, 320, 0], [0, 235520, 294400, 0])
+
+
 def test_both_parts_of_an_nv12_picture():
-    """640x360 as the decoder of the Pi makes it: 368 lines high, the colors behind them."""
     s = surface()
     meta = SimpleNamespace(width=640, height=360, format=GstVideo.VideoFormat.NV12, n_planes=2,
                            stride=[640, 640, 0, 0], offset=[0, 235520, 0, 0])
@@ -50,28 +58,31 @@ def test_both_parts_of_an_nv12_picture():
 
 
 @pytest.mark.skipif(not Gst.ElementFactory.find("x264enc"), reason="no encoder that writes the colors")
-@pytest.mark.parametrize("camera,encoding,color_range", [
-    ("1:3:5:1", 11, 21),  # UniFi: BT.709, full range
-    ("bt709", 11, 20), ("bt601", 10, 20), ("1:4:16:4", 10, 21), ("2:4:5:1", 10, 20)])
-def test_the_display_hears_the_colors_of_the_camera(monkeypatch, camera, encoding, color_range):
-    """The decoder of the Pi answers "limited BT.709" for each of them. Here avdec_h264 and a capssetter play it."""
+def test_the_display_hears_the_colors_of_the_camera(monkeypatch):
+    """The decoder of the Pi answers "limited BT.709" for each of them. Here avdec_h264 and a capssetter play it.
+    One tile shows all five cameras, one after the other."""
     monkeypatch.setattr(piscreen.Gst.ElementFactory, "find", lambda _name: True)
     before, after = piscreen.PiScreen.decoder(None, None).split(piscreen.HARDWARE + " capture-io-mode=dmabuf")
-    pipe = Gst.parse_launch(
-        f"videotestsrc num-buffers=5 ! video/x-raw,format=I420,width=640,height=360,colorimetry={camera} ! "
-        f"x264enc tune=zerolatency ! h264parse ! {before} avdec_h264 ! videoconvert {after} ! "
-        f'capssetter caps="video/x-raw,colorimetry=bt709" ! {piscreen.PiScreen.sink} name=vsink sync=false')
     shown = []
     plane = SimpleNamespace(show=lambda *a: shown.append(a[-1]), on_screen=True, props=COLORS)
     plane.choice = lambda prop, name: kms.Plane.choice(plane, prop, name)
     s = surface()
-    s.plane, s._copy = plane, lambda _buf, _meta: "picture"
-    s.attach(pipe.get_by_name("vsink"))
-    pipe.set_state(Gst.State.PLAYING)
-    end = pipe.get_bus().timed_pop_filtered(10 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
-    pipe.set_state(Gst.State.NULL)
-    assert end and end.type == Gst.MessageType.EOS
-    assert shown and all(c == {"COLOR_ENCODING": encoding, "COLOR_RANGE": color_range} for c in shown)
+    plane.hide = lambda: None
+    s.plane, s._copy, s._write = plane, lambda _buf, _meta: "picture", lambda _text: None
+    for camera, encoding, color_range in (("1:3:5:1", 11, 21),  # UniFi: BT.709, full range
+                                          ("bt709", 11, 20), ("bt601", 10, 20), ("1:4:16:4", 10, 21), ("2:4:5:1", 10, 20)):
+        pipe = Gst.parse_launch(
+            f"videotestsrc num-buffers=5 ! video/x-raw,format=I420,width=640,height=360,colorimetry={camera} ! "
+            f"x264enc tune=zerolatency ! h264parse ! {before} avdec_h264 ! videoconvert {after} ! "
+            f'capssetter caps="video/x-raw,colorimetry=bt709" ! {piscreen.PiScreen.sink} name=vsink sync=false')
+        s.clear()
+        s.attach(pipe.get_by_name("vsink"))
+        pipe.set_state(Gst.State.PLAYING)
+        end = pipe.get_bus().timed_pop_filtered(10 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+        pipe.set_state(Gst.State.NULL)
+        assert end and end.type == Gst.MessageType.EOS
+        assert shown and all(c == {"COLOR_ENCODING": encoding, "COLOR_RANGE": color_range} for c in shown), camera
+        shown.clear()
 
 
 def test_a_software_picture_in_two_parts(monkeypatch):
@@ -98,7 +109,7 @@ def test_a_refusal_after_the_end_changes_nothing():
     s.clear()
     s.set_label("Yard - no video")
     s._refused("too much")
-    assert written[:2] == ["Yard", "Yard - cannot be shown"] and written[-1] == "Yard - no video"
+    assert written == ["Yard", "Yard - cannot be shown", "Yard", "Yard - no video"]
 
 
 def test_a_dead_screen_thread_ends_the_app(monkeypatch):
@@ -115,7 +126,7 @@ def test_the_decoder_of_the_pi(monkeypatch):
     screen = piscreen.PiScreen.__new__(piscreen.PiScreen)
     screen.software_format = "NV12"
     assert screen.decoder(None) == ('capssetter name=camera caps="video/x-h264,colorimetry=bt709" ! '
-                                    "v4l2h264dec capture-io-mode=dmabuf ! video/x-raw,format=NV12")
+                                    "v4l2h264dec capture-io-mode=dmabuf ! video/x-raw,format={I420,NV12}")
     assert screen.decoder("avdec_h265") == "avdec_h265 ! videoconvert ! video/x-raw,format=NV12"
 
 

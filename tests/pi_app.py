@@ -1,12 +1,15 @@
 """Runs the screen of the Pi (kms.py, piscreen.py) against a local RTSP server, on the kernel's virtual display (vkms).
 
-Usage: pi_app.py <wall|hardware|full|refused|views> <rtsp url> [picture.ppm]. It prints PASSED and exits with 0, or prints
+Usage: pi_app.py <wall|hardware|decoder|full|refused|views> <rtsp url> [picture.ppm]. It prints PASSED and exits with 0, or prints
 what went wrong. It needs root. It reads back the picture that the display made and looks at the pixels.
 
 wall      Nine cameras, the third is offline. Eight play in their places with their names, the third says "no video".
           Then the stream of the fifth ends. It must turn black, say "no video", and come back.
 hardware  The same with pictures in display memory, as the decoder of the Pi makes them. The first tile changes its
           camera a few times before. Nothing may be copied, and the decoder must get its memory back.
+decoder   Five cameras through the decoder of the Pi (v4l2h264dec), exactly as the app asks for it, also while the
+          live view changes. It must give pictures, and nothing may be copied or stay open. It needs a V4L2 decoder.
+          A stand-in that does not decode is enough, when it makes each line one step brighter than the line above.
 full      Sixteen cameras, the most that Protect can show.
 refused   The display refuses the pictures of one tile, from the start and later while it plays. That tile must turn
           black and say so, the others must still play, and it must come back when the display takes it again.
@@ -24,12 +27,15 @@ import mmap
 import os
 import sys
 import time
+from pathlib import Path
 
-from vviewport import kms, piscreen
-from vviewport.config import Config
-from vviewport.display import Wall
-from vviewport.layouts import tiles
-from vviewport.piscreen import Gst, GstAllocators, GstVideo
+sys.path.insert(0, str(Path(__file__).parents[1]))  # test this checkout, not an installed copy
+
+from vviewport import kms, piscreen  # noqa: E402
+from vviewport.config import Config  # noqa: E402
+from vviewport.display import Wall  # noqa: E402
+from vviewport.layouts import tiles  # noqa: E402
+from vviewport.piscreen import Gst, GstAllocators, GstVideo  # noqa: E402
 
 fit = piscreen.fit
 WRITEBACK = 18
@@ -164,6 +170,24 @@ class Surface(piscreen.Surface):
         check(False, "a picture was copied")
 
 
+class Brightness(piscreen.Surface):
+    """vkms takes no I420, so it shows the brightness of the decoder's pictures, four values as one 32-bit pixel."""
+
+    formats = []
+
+    def _picture(self, dmabuf, meta):
+        self.formats.append(meta.format.value_nick)
+        handle = self.display.import_memory(dmabuf)
+        try:
+            return kms.Framebuffer(self.display, handle, meta.width // 4, meta.height, kms.fourcc("XR24"),
+                                   [meta.stride[0]], [meta.offset[0]])
+        finally:
+            self.display.forget_memory(handle)
+
+    def _copy(self, buf, meta):
+        check(False, "a picture was copied")
+
+
 class TileScreen:
     """PiScreen for one tile, because the decoder must know the size of the tile."""
 
@@ -259,6 +283,37 @@ class Agent:
         check(query.find_allocation_meta(GstVideo.video_meta_api_get_type())[0], "the decoder may use its own layout")
         check(Surface.torn == 0, f"{Surface.torn} pictures were written while they were on the screen")
 
+    async def decoder(self) -> None:
+        d, show = screen.display, kms.Plane.show
+        self.wall.player_factory = lambda t: piscreen.GstPlayer(t, screen)
+        screen.audio_sink = "fakesink"
+        kms.Plane.show = lambda plane, fb, size, place, *rest: show(
+            plane, fb, (size[0] // 4, size[1]), (*place[:2], size[0] // 4, size[1]), *rest)
+        for i in range(12):
+            await self.wall.apply(view((1, 9, 4, 5)[i % 4]))
+            await asyncio.sleep((0, 0.1, 0.6, 1.5)[i % 4])
+        for left in range(20, -1, -1):
+            await asyncio.sleep(0.5)
+            pic = Picture(d)
+            await asyncio.sleep(0.1)
+            later, wrong = Picture(d), []
+            for t in tiles(5, d.width, d.height, cfg.display.gap):
+                x, y, _, _ = fit(t, 320 + 32 * t.index, 240)
+                lines = [p[0] for p in pic.part(x + 20, y, 1, 240)]
+                if any((b - a) % 200 != 1 for a, b in zip(lines, lines[1:])):
+                    wrong.append(f"tile {t.index + 1} shows {lines[:5]}")
+                elif lines == [p[0] for p in later.part(x + 20, y, 1, 240)]:
+                    wrong.append(f"tile {t.index + 1} does not move")
+                if not label(pic, t, f"Camera {t.index}"):
+                    wrong.append(f"tile {t.index + 1} has the wrong name")
+            if not wrong or not left:
+                break
+        check(not wrong, f"the decoder plays five cameras: {wrong or Brightness.formats[-1]}")
+        await self.wall.clear()
+        await asyncio.sleep(0.5)
+        files = [os.readlink(f"/proc/self/fd/{f}") for f in os.listdir("/proc/self/fd") if os.path.exists(f"/proc/self/fd/{f}")]
+        check(not any("/dev/video" in f for f in files), "the decoder is closed")
+
     async def full(self) -> None:
         await self.wall.apply(view(16))
         await self.shows(16, dark=-1)
@@ -327,5 +382,7 @@ cfg.display.decode_budget = 0
 screen = piscreen.PiScreen(cfg)
 if story == "hardware":
     surface_type = Surface
+if story == "decoder":
+    piscreen.Surface = Brightness
 screen.agent = Agent()
 sys.exit(screen.run())
