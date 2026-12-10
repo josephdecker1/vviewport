@@ -33,6 +33,10 @@ def cmd_run(args) -> int:
         from .macwindow import MacWindow
 
         return MacWindow(cfg).run()
+    if cfg.display.backend == "kms":
+        from .piscreen import PiScreen
+
+        return PiScreen(cfg).run()
     return asyncio.run(App(cfg).run())
 
 

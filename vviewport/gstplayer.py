@@ -28,7 +28,7 @@ AUDIO = "rtpmp4gdepay ! aacparse ! avdec_aac ! audioconvert ! audioresample ! vo
 
 
 class GstPlayer:
-    """`screen` names the decoder and the sinks, and makes the surface: .attach(sink), .set_label(text), .close().
+    """`screen` chooses the decoder and the sinks, and makes the surface: .attach(sink), .set_label(text), .clear(), .close().
 
     The caller runs Gst.init() first. After an install that can take minutes on a Mac, too long for the event loop.
     """
@@ -88,12 +88,15 @@ class GstPlayer:
             loop.call_soon_threadsafe(self._end, f"could not play the stream: {exc!r}")
 
     def _connect(self, pad, pipe, software: bool) -> None:
-        s = pad.get_current_caps().get_structure(0)
+        caps = pad.get_current_caps()
+        if not caps:
+            return  # the pipeline stops already
+        s = caps.get_structure(0)
         if s.get_string("media") == "audio":
             desc = f"queue ! {AUDIO} ! {self.screen.audio_sink} name=asink sync=false"
         else:
             depay, parse, soft = CODECS[s.get_string("encoding-name")]
-            decoder = soft if software else self.screen.decoder
+            decoder = self.screen.decoder(soft if software else None)
             desc = (f"{depay} ! {parse} ! watchdog timeout={STALL_MS} ! {decoder} ! "
                     f"queue max-size-buffers=1 leaky=downstream ! {self.screen.sink} name=vsink sync=false")
         part = Gst.parse_bin_from_description(desc, True)
@@ -123,6 +126,7 @@ class GstPlayer:
     def _end(self, why: str) -> None:
         if not self._ended.is_set():
             LOG.info("Tile %d: %s", self.tile.index + 1, why)
+            self.surface.clear()  # an old picture must not look like live video
             if self.name:
                 self.surface.set_label(f"{self.name} - no video")
             self._ended.set()

@@ -6,9 +6,10 @@ to it in Protect on the attached screen.
 
 **Status: works against one real Protect console.** On 2026-12-09 a UDM Pro (UniFi OS 6.0.19)
 adopted vviewport running on an M1 Mac. Three H.264 cameras played without sound, within 1 second of real
-time after 4.5 minutes. After a restart it reconnected without a new adoption. Not tested yet: a live view
-change, removal, cycling by time or motion, the one-tile layout with sound, a dropped connection, H.265 from
-a real camera, and a Raspberry Pi. The test plan is below.
+time after 4.5 minutes. After a restart it reconnected without a new adoption. Another live view showed up without
+a restart. Not tested yet: removal, cycling by time or motion, the one-tile layout with sound, a dropped connection,
+H.265 from a real camera, and a Raspberry Pi. The Pi version is tested on the Linux kernel's virtual display only.
+The test plan is below.
 
 If adoption does not work, there is a fallback mode (`mode = "api"`) that does not need adoption.
 It logs in with a local Protect user and shows one live view.
@@ -22,13 +23,19 @@ A real Viewport is an Android box. Protect talks to it in four ways. vviewport d
 | 1. Discovery | Answers Protect's UDP 10001 query with a list of fields (MAC, IP, firmware, model "UP Viewport", system ID 0xe980, and more) | Sends the same answer. The bytes match two answers captured from a real Viewport, field for field. |
 | 2. Adoption | Runs HTTPS on port 8080. Protect calls `POST /api/adopt` with a token and its own address. | Same endpoint, same default logins (`ubnt`/`ubnt` and `ui`/`ui`), same "Success" answer. |
 | 3. Control | Opens a WebSocket to Protect on port 7442 (protocol "ucp4"). Protect sends the live view (`configure`). | Same connection, same headers and binary message format. Answers `getInfo`, `networkStatus`, `changeUserPassword`, `configure`, `enableUpdatesChannel`, and asks `getConsoleInfo`. |
-| 4. Video | Asks `getStreamAlias` for each camera, then pulls the stream from Protect. | Asks the same, then plays the RTSP address Protect gives back (`rtsp://console:7447/...`) with mpv. |
+| 4. Video | Asks `getStreamAlias` for each camera, then pulls the stream from Protect. | Asks the same, then plays the RTSP address Protect gives back (`rtsp://console:7447/...`). |
 
 A second WebSocket (protocol "updates") carries camera changes, such as motion. vviewport uses
 it to switch tiles that cycle on motion.
 
-The screen is a bare X server with one mpv window per tile. The 16 layouts are the fixed
-Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
+The 16 layouts are the fixed Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
+There are three ways to show them (`[display] backend`):
+
+| Backend | For | How |
+|---|---|---|
+| `kms` | Raspberry Pi | One process and no desktop. The Pi's video chip decodes, and its display chip scales the pictures and puts them on the screen. No picture is copied. |
+| `window` | macOS | One process and one window. |
+| `mpv` | Other Linux computers | An X server with one mpv window per tile. |
 
 ### Where the protocol facts come from
 
@@ -50,6 +57,7 @@ Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
 | Adoption API and logins | From the spec. Checked against the fake Protect. |
 | Control channel headers and messages | From the spec. Checked against the fake Protect. |
 | Runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
+| The Pi's screen (`kms`) | Checked on the Linux kernel's virtual display, by reading the screen back: 16 tiles, names, an offline camera, 40 live view changes. That display cannot scale and has no video decoder, so both are unchecked. Not run on a Pi. |
 | mpv tile windows and control | Checked on a virtual X screen with mpv 0.37. Bookworm has mpv 0.35. Not run on a Pi. |
 | When the device counts itself as adopted | Checked on a UDM Pro. No adoption loop. vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. |
 | Asking for Medium or Low streams (channel 1 or 2) | Medium checked on a UDM Pro. Low is not tested. If Protect refuses, vviewport falls back to channel 0. |
@@ -70,8 +78,9 @@ Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
   1920x1080x30). Tiles over budget drop to a lower stream, then go blank. With 640x360 30 fps
   Low streams, about 9 tiles fit. A 16-tile layout shows 9 and leaves 7 blank. Raise
   `decode_budget` if your Pi copes, or use a Pi 4 or 5.
-- Each mpv window takes about 40 to 60 MB of RAM. Nine tiles fit in 1 GB, but not with much to spare.
-- These numbers are estimates. The test plan has you check them.
+- Memory with `kms`: about 55 MB for five tiles, measured in a virtual machine where a test picture took the place
+  of the decoder. The decoder's own memory comes on top. `mpv` and X took 422 MB for five tiles and 641 MB for nine.
+- The other numbers are estimates. The test plan has you check them.
 
 On a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
 `decode_budget`, and the right `hwdec` (see the example config).
@@ -92,8 +101,7 @@ Mac sleeps as usual. Close the window to stop. Protect then shows the Viewport a
 
 ## Install on a Raspberry Pi 3
 
-1. Flash **Raspberry Pi OS Lite (64-bit), Bookworm** with Raspberry Pi Imager. Turn on SSH in the
-   Imager settings.
+1. Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. Turn on SSH in the Imager settings.
 2. Connect the Pi by **Ethernet** to the same network (VLAN) as your Protect console. Connect the
    screen by HDMI before power-on.
 3. Copy this folder to the Pi and install:
@@ -103,11 +111,10 @@ Mac sleeps as usual. Close the window to stop. Protect then shows the Viewport a
    cd virtual-viewport
    sudo sh deploy/install.sh
    ```
-   The script installs `python3-aiohttp`, `python3-cryptography`, `mpv`, `xserver-xorg`,
-   `xinit` and `x11-xserver-utils` from the Pi OS repositories, adds a `vviewport` system user,
-   copies the code to `/opt/vviewport`, writes `/etc/X11/Xwrapper.config` (so the service user can
-   start X; a copy of any old file is kept), turns off the login prompt on the HDMI screen, and
-   enables the service.
+   The script installs Python and GStreamer packages from the Pi OS repositories, adds a `vviewport` system user,
+   copies the code to `/opt/vviewport`, and enables the service. On other computers, or with
+   `sudo sh deploy/install.sh x11`, it installs X and mpv instead. Then it also writes `/etc/X11/Xwrapper.config`
+   (so the service user can start X; a copy of any old file is kept) and turns off the login prompt on the screen.
 4. Edit `/etc/vviewport/config.toml`. Set `[controller] host` to your console's IP, so that only
    your console can adopt the Pi.
 5. `sudo systemctl start vviewport` and watch `journalctl -u vviewport -f`.
@@ -186,13 +193,15 @@ it in Protect, not by assigning it to the device.
 | `vviewport/player.py` | mpv windows, one per tile |
 | `vviewport/gstplayer.py` | GStreamer playback, all tiles in one process |
 | `vviewport/macwindow.py` | The one window on macOS |
+| `vviewport/piscreen.py`, `vviewport/kms.py` | The screen of a Raspberry Pi: tiles on the layers of the display chip |
 | `vviewport/apisource.py` | Fallback mode |
 | `tests/` | Tests, including a fake Protect that adopts the device end to end |
-| `deploy/` | Install script, systemd unit, X session, example config |
+| `deploy/` | Install script, systemd units, X session, example config |
 
 Run the tests with `python3 -m pytest` after `uv pip install -e ".[test]"`. With `.[mac,test]` the tests also play
 real video from a small RTSP server on your machine. On a Mac two tests also use the real
-window, almost invisible and with no Dock icon, so keep the screen on.
+window, almost invisible and with no Dock icon, so keep the screen on. The tests of the Pi's screen run as root on a
+Linux machine with the `vkms` driver (16 overlays and writeback).
 
 ## License
 

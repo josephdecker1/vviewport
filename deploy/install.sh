@@ -1,14 +1,23 @@
 #!/bin/sh
-# Installs the virtual Viewport on Raspberry Pi OS Lite (Bookworm) or Debian 12.
-# Run from the project folder: sudo sh deploy/install.sh
+# Installs the virtual Viewport on Raspberry Pi OS Lite or Debian. Run from the project folder:
+#   sudo sh deploy/install.sh        a Raspberry Pi gets the version without a desktop, other computers get X and mpv
+#   sudo sh deploy/install.sh x11    X and mpv, also on a Raspberry Pi
 set -eu
 [ "$(id -u)" = 0 ] || { echo "Run with sudo"; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)
+SCREEN=${1:-x11}
+[ $# = 0 ] && grep -qs "Raspberry Pi" /proc/device-tree/model && SCREEN=kms
 
 apt-get update
-apt-get install -y --no-install-recommends \
-  python3 python3-aiohttp python3-cryptography \
-  mpv xserver-xorg xinit x11-xserver-utils
+if [ "$SCREEN" = kms ]; then
+  # base: pictures and rtsp. good: rtsp and the Pi's decoder. bad: H.264 parser and watchdog. libav: sound and H.265.
+  apt-get install -y --no-install-recommends python3 python3-aiohttp python3-cryptography python3-gi \
+    gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-alsa libdrm2 console-setup-linux
+else
+  apt-get install -y --no-install-recommends python3 python3-aiohttp python3-cryptography \
+    mpv xserver-xorg xinit x11-xserver-utils
+fi
 
 id vviewport >/dev/null 2>&1 || \
   useradd --system --home-dir /var/lib/vviewport --shell /usr/sbin/nologin vviewport
@@ -19,20 +28,28 @@ install -d -o vviewport -g vviewport -m 0700 /var/lib/vviewport
 install -d -m 0755 /opt/vviewport /etc/vviewport
 rm -rf /opt/vviewport/vviewport /opt/vviewport/deploy
 cp -r "$HERE/vviewport" "$HERE/deploy" /opt/vviewport/
-chmod 0755 /opt/vviewport/deploy/xsession
 install -m 0755 "$HERE/deploy/vviewport" /usr/local/bin/vviewport
-[ -f /etc/vviewport/config.toml ] || install -m 0644 "$HERE/deploy/config.example.toml" /etc/vviewport/config.toml
+if [ ! -f /etc/vviewport/config.toml ]; then
+  install -m 0644 "$HERE/deploy/config.example.toml" /etc/vviewport/config.toml
+  [ "$SCREEN" = kms ] && sed -i 's/^backend = "mpv" /backend = "kms" /' /etc/vviewport/config.toml
+fi
 
-# Let the service user start X on tty1.
-[ -f /etc/X11/Xwrapper.config ] && cp -n /etc/X11/Xwrapper.config /etc/X11/Xwrapper.config.before-vviewport
-printf 'allowed_users=anybody\nneeds_root_rights=yes\n' > /etc/X11/Xwrapper.config
-
-install -m 0644 "$HERE/deploy/vviewport.service" /etc/systemd/system/vviewport.service
+if [ "$SCREEN" = kms ]; then
+  install -m 0644 "$HERE/deploy/vviewport-pi.service" /etc/systemd/system/vviewport.service
+else
+  chmod 0755 /opt/vviewport/deploy/xsession
+  # Let the service user start X on tty1.
+  [ -f /etc/X11/Xwrapper.config ] && cp -n /etc/X11/Xwrapper.config /etc/X11/Xwrapper.config.before-vviewport
+  printf 'allowed_users=anybody\nneeds_root_rights=yes\n' > /etc/X11/Xwrapper.config
+  install -m 0644 "$HERE/deploy/vviewport.service" /etc/systemd/system/vviewport.service
+  systemctl disable getty@tty1.service 2>/dev/null || true
+fi
 systemctl daemon-reload
-systemctl disable getty@tty1.service 2>/dev/null || true
 systemctl enable vviewport.service
 echo
 echo "Installed. Next:"
-echo "  1. Edit /etc/vviewport/config.toml (Pi 3: set hwdec = \"v4l2m2m-copy\")"
+echo "  1. Edit /etc/vviewport/config.toml: set your console's address as host under [controller]"
+grep -q "^backend = \"$([ "$SCREEN" = kms ] && echo kms || echo mpv)\"" /etc/vviewport/config.toml || \
+  echo "     and under [display] set backend = \"$([ "$SCREEN" = kms ] && echo kms || echo mpv)\" (your old config has another one)"
 echo "  2. sudo systemctl start vviewport"
 echo "  3. journalctl -u vviewport -f"

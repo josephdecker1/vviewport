@@ -48,10 +48,10 @@ class ControllerConfig:
 
 @dataclass
 class DisplayConfig:
-    # Player backend: "mpv" (one mpv window per tile), "window" (one macOS window for all tiles, GStreamer)
-    # or "log" (prints what it would play).
+    # "kms" (the whole screen of a Raspberry Pi, without a desktop), "window" (one macOS window for all tiles),
+    # "mpv" (one mpv window per tile on an X server) or "log" (prints what it would play).
     backend: str = "mpv"
-    # Screen size in pixels. 0 means ask xrandr/xdpyinfo, then fall back to 1920x1080.
+    # Screen size in pixels. 0 means ask xrandr/xdpyinfo, then fall back to 1920x1080. "kms" always asks the screen.
     width: int = 0
     height: int = 0
     # Which Protect stream to ask for: "auto" (by tile size and decode budget), "high", "medium" or "low".

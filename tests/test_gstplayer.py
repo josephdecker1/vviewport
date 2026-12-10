@@ -4,6 +4,7 @@ import asyncio
 import subprocess
 import sys
 import threading
+from collections import deque
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,8 @@ ENC, DEC = first("x264enc", "vtenc_h264", "openh264enc"), first("vtdec", "avdec_
 AAC = first("avenc_aac", "atenc", "fdkaacenc", "voaacenc")
 if not (ENC and DEC and AAC):
     pytest.skip("no H.264 or AAC encoder", allow_module_level=True)
+if ENC == "x264enc":
+    ENC += " tune=zerolatency speed-preset=ultrafast"  # or it holds back 3 seconds of video
 
 
 class Surface:
@@ -49,12 +52,19 @@ class Surface:
     def set_label(self, text):
         self.label = text
 
+    def clear(self):
+        pass
+
     def close(self):
         self.closed = True
 
 
 class Screen:
-    decoder, sink, audio_sink = DEC, "fakesink", "fakesink"
+    sink, audio_sink = "fakesink", "fakesink"
+
+    @staticmethod
+    def decoder(software):
+        return software or DEC
 
     async def add(self, _tile):
         self.surface = Surface()
@@ -65,7 +75,7 @@ class Server:
     """Serves /yard, /gate and, for the window, /cam0 to /cam8. Each one has video and sound."""
 
     def __init__(self):
-        self.setups, self.media = [], []
+        self.setups, self.media = [], deque(maxlen=9)  # a longer list would keep all old streams in memory
         server = GstRtspServer.RTSPServer.new()
         server.set_address("127.0.0.1")
         server.set_service("0")

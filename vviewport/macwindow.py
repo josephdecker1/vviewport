@@ -99,6 +99,9 @@ class Surface:
         self.video.setFrame_(self.box.contentView().bounds())
         self.label.setFrameOrigin_((8, 6))
 
+    def clear(self) -> None:
+        pass  # glimagesink takes its picture away when the pipeline stops
+
     def close(self) -> None:
         # GStreamer puts work for this view on the main queue, without a reference to the view. This goes behind it.
         NSOperationQueue.mainQueue().addOperationWithBlock_(lambda: self.screen.remove(self))
@@ -137,7 +140,10 @@ class Delegate(NSObject):
 class MacWindow:
     """The screen for GstPlayer: which decoder and sink to use, and a place for each tile."""
 
-    decoder = "vtdec"
+    @staticmethod
+    def decoder(software) -> str:
+        return software or "vtdec"
+
     sink = "glimagesink"
     audio_sink = "osxaudiosink"
 
