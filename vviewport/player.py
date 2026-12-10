@@ -125,6 +125,7 @@ class MpvPlayer:
                 raise RuntimeError(f"mpv exited with code {self.proc.returncode}")
             await asyncio.sleep(0.1)
         else:
+            await self._kill()  # so the next load() starts a new one
             raise RuntimeError("mpv IPC socket did not appear")
         self.events = asyncio.Queue()
         self._read_task = asyncio.create_task(self._read())
@@ -156,6 +157,9 @@ class MpvPlayer:
         while not self.events.empty():
             self.events.get_nowait()
         await self._cmd("set_property", "hwdec", "no" if software else self.cfg.hwdec)
+        # A muted tile must not play the audio track at all. mpv follows the audio clock even when muted, and
+        # some cameras' video clock runs faster than their audio clock, so the picture falls behind for good.
+        await self._cmd("set_property", "aid", "auto" if audio else "no")
         await self._cmd("set_property", "mute", not audio)
         await self._cmd("set_property", "volume", volume)
         await self._cmd("set_property", "osd-msg1", name.replace("$", "$$"))

@@ -4,9 +4,11 @@ vviewport makes a Raspberry Pi (or any small Linux box with a screen) act like a
 Viewport (UP-Viewport). Protect finds it, you press Adopt, and it shows the live view you assign
 to it in Protect on the attached screen.
 
-**Status: not yet tested against a real Protect console.** Every part works against a fake
-Protect that I built from public captures of a real Viewport. The first real test is on your
-network. The test plan is below.
+**Status: works against one real Protect console.** On 2026-12-09 a UDM Pro (UniFi OS 6.0.19)
+adopted vviewport running on an M1 Mac. Three H.264 cameras played without sound, within 1 second of real
+time after 4.5 minutes. After a restart it reconnected without a new adoption. Not tested yet: a live view
+change, removal, cycling by time or motion, the one-tile layout with sound, a dropped connection, H.265 from
+a real camera, and a Raspberry Pi. The test plan is below.
 
 If adoption does not work, there is a fallback mode (`mode = "api"`) that does not need adoption.
 It logs in with a local Protect user and shows one live view.
@@ -49,12 +51,13 @@ Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
 | Control channel headers and messages | From the spec. Checked against the fake Protect. |
 | Runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
 | mpv tile windows and control | Checked on a virtual X screen with mpv 0.37. Bookworm has mpv 0.35. Not run on a Pi. |
-| When the device counts itself as adopted | **Guess.** vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. If Protect wants this earlier or later, adoption may loop. |
-| Asking for Medium or Low streams (channel 1 or 2) | **Partly a guess.** The decompiled app does it, but the captures only show channel 0. If Protect refuses, vviewport falls back to channel 0. |
-| Playing the RTSP address from `getStreamAlias` | **Guess.** Protect returns it, but the real Viewport plays the other address (a Ubiquiti format over WebSocket). RTSP on port 7447 may need RTSP turned on for the camera. Not known. |
+| When the device counts itself as adopted | Checked on a UDM Pro. No adoption loop. vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. |
+| Asking for Medium or Low streams (channel 1 or 2) | Medium checked on a UDM Pro. Low is not tested. If Protect refuses, vviewport falls back to channel 0. |
+| Playing the RTSP address from `getStreamAlias` | Checked on a UDM Pro, also for a camera with RTSP turned off in Protect. An address worked for at least 6 minutes and was refused after 3.5 hours, so vviewport asks for a new one before every play. |
+| One-tile layout with sound | **Known fault.** mpv follows the audio clock. One camera sent 30 s of video timestamps for 15 s of audio, so with sound on its picture falls behind for as long as it plays. Tiles without sound are fixed. |
 | Layout 15 shape | **Guess** from a drawing in the spec. The other 15 are clear. |
 | Motion cycling | **Guess** at the rule. A tile with "cycle on motion" moves to the camera that had motion, then stays at least 3 seconds. |
-| Protect accepts a MAC that is not Ubiquiti's | **Unknown.** vviewport uses the Pi's own MAC. Keystone uses made-up MACs and Protect accepts them for its device. |
+| Protect accepts a MAC that is not Ubiquiti's | Checked on a UDM Pro with a private Wi-Fi address. |
 | Protect firmware updates | Ignored. Protect may keep showing an update for this device. Do not press it; nothing happens. |
 | Different VLANs | Not supported for discovery. Keep the Pi on the same network as the console. `controller.announce_port` is an untested option copied from Keystone. |
 
@@ -128,9 +131,8 @@ The journal shows your console's name and IP. It does not show passwords or the 
 
 ### If the video stays black
 
-Protect may only serve RTSP on 7447 for streams that have RTSP turned on. In Protect, open each
-camera, Settings, Advanced, and turn on RTSP for the Medium and Low streams. Then restart the
-service. If that fixes it, tell me, because it settles one of the guesses above.
+First check the camera in Protect. An offline camera shows its name on a black tile, and vviewport tries it
+again every 30 seconds or so. RTSP does not need to be on: a camera with RTSP off played on a UDM Pro.
 
 ## Fallback: show a live view without adoption
 
