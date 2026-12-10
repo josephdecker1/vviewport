@@ -127,3 +127,33 @@ async def test_silent_tiles_do_not_play_the_audio_track(audio, aid):
     open(p.sock_path, "w").close()
     await p.close()  # removes the temp folder
     assert sent.index(("set_property", "aid", aid)) < sent.index(("loadfile", "rtsp://x/a", "replace"))
+
+
+@pytest.mark.asyncio
+async def test_a_motion_tile_stays_with_its_camera_after_one_drop():
+    class DropsOnce(FakePlayer):
+        async def ended(self):
+            if len(self.loads) > 1:
+                await asyncio.Event().wait()
+
+    r = make_runner("abc", Protect(), player=DropsOnce, cycle_mode="motion")
+    r.pos = 1
+    r.start()
+    await until(lambda: len(r.player.loads) >= 2)
+    await r.stop()
+    assert ["/b-" in url for url in r.player.loads] == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_player_without_a_socket_is_stopped_so_the_next_load_starts_one(tmp_path, monkeypatch):
+    fake = tmp_path / "mpv"
+    fake.write_text("#!/bin/sh\nexec sleep 30\n")
+    fake.chmod(0o755)
+    p = MpvPlayer(TILE, DisplayConfig(mpv_path=str(fake)))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr("vviewport.player.asyncio.sleep", lambda _s: real_sleep(0))
+    with pytest.raises(RuntimeError, match="socket"):
+        await p.open()
+    assert p.proc is None
+    open(p.sock_path, "w").close()
+    await p.close()

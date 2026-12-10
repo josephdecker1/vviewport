@@ -211,10 +211,16 @@ class TileRunner:
         cid = channel_for(self.wall.cameras.get(cam, {}), self.plan.channel or 0)
         try:
             self._last_url[cam] = await self.wall.resolver(cam, cid if cid is not None else 0)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             if cam not in self._last_url:
                 raise
+            LOG.warning("Tile %d: trying the last address for %s: %s", self.plan.tile.index + 1, cam, exc)
         return self._last_url[cam]
+
+    def _move_on(self, failures: int) -> None:
+        """Leave a camera that does not play. A motion tile tries its camera once more first."""
+        if failures >= (2 if self.plan.cycle_mode == "motion" else 1):
+            self.pos += 1
 
     async def _run(self) -> None:
         p = self.plan
@@ -235,7 +241,7 @@ class TileRunner:
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("Tile %d: no stream for %s: %s", p.tile.index + 1, info.get("name", cam), exc)
                 failures += 1
-                self.pos += 1  # a tile with several cameras moves on
+                self._move_on(failures)
                 await asyncio.sleep(min(30, 2 * failures))
                 continue
             started = time.monotonic()
@@ -254,8 +260,7 @@ class TileRunner:
                 ran = time.monotonic() - started
                 failures = 0 if ran > 60 else failures + 1
                 LOG.info("Tile %d: stream of %s ended after %.0fs", p.tile.index + 1, info.get("name", cam), ran)
-                if ran <= 60:
-                    self.pos += 1  # offline camera: a tile with several cameras moves on
+                self._move_on(failures)
                 await asyncio.sleep(min(30, 1 + 2 * failures))
                 continue
             if timer is not None and timer in done:

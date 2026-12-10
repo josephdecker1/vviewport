@@ -125,6 +125,7 @@ class MpvPlayer:
                 raise RuntimeError(f"mpv exited with code {self.proc.returncode}")
             await asyncio.sleep(0.1)
         else:
+            await self._kill()  # so the next load() starts a new one
             raise RuntimeError("mpv IPC socket did not appear")
         self.events = asyncio.Queue()
         self._read_task = asyncio.create_task(self._read())
