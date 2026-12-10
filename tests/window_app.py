@@ -1,30 +1,37 @@
 """Runs the real macOS window against a local RTSP server. Started by test_gstplayer.py.
 
-Usage: window_app.py <drag|views> <rtsp url>. It prints PASSED and exits with 0, or prints what went wrong.
+Usage: window_app.py <drag|views|app> <rtsp url> <tcp port> <udp port>. It prints PASSED and exits with 0, or prints
+what went wrong. After each step every tile must be in its place, with its own name and live pictures.
 
-drag   A person drags the window edge while nine tiles play, then closes the window. The app must survive, and no
-       video thread may ask AppKit for `visibleRect`. That call crashes the app only now and then, so this looks for
-       the call itself.
+drag   A person drags the window edge while nine tiles play, then closes the window.
 views  Protect changes the live view many times, also while tiles still start. The window must show exactly the last
-       view. Then the person quits the app.
+       view, and a camera that is not there must be black. Then the person quits the app.
+app    The whole app with a small stand-in for Protect: adoption, four tiles, and a clean stop on SIGTERM.
 
-The window is on top but almost invisible, because macOS draws no video in a covered window.
+The window is on top but almost invisible.
 """
 
 import asyncio
+import ctypes
 import logging
 import math
 import os
+import signal
+import ssl
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parents[1]))  # test this checkout, not an installed copy
+
+import aiohttp
 import objc
 from AppKit import (
     NSApp, NSApplication, NSApplicationActivationPolicyAccessory, NSEvent, NSEventTypeLeftMouseDown,
-    NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp, NSMakePoint, NSView,
+    NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp, NSMakePoint, NSWindowOcclusionStateVisible,
 )
-from Foundation import NSThread
 from PyObjCTools import AppHelper
 
 # Stay out of the Dock. GStreamer and MacWindow both ask for an icon later, so refuse that.
@@ -32,30 +39,73 @@ NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPo
 objc.classAddMethods(NSApplication, [objc.selector(lambda self, policy: True, selector=b"setActivationPolicy:",
                                                    signature=NSApplication.setActivationPolicy_.signature)])
 
+from fake_controller import CAM_A, CAM_B, CAM_C, FakeProtect  # noqa: E402
 from vviewport import macwindow  # noqa: E402
 from vviewport.config import Config  # noqa: E402
 from vviewport.display import Wall  # noqa: E402
 
-story, url = sys.argv[1:]
+story, url = sys.argv[1:3]
 logging.basicConfig(level=logging.INFO)
 macwindow.TITLE = "vviewport test"
-wrong_thread = []
-visible_rect = NSView.instanceMethodForSelector_(b"visibleRect")
-
-
-def visibleRect(self):
-    if not NSThread.isMainThread():
-        wrong_thread.append(self.className())
-    return visible_rect(self)
-
-
-objc.classAddMethods(NSView, [objc.selector(visibleRect, selector=b"visibleRect", signature=NSView.visibleRect.signature)])
+COLORS = ["black", "blue", "green", "cyan", "red", "magenta", "yellow", "white"]
+BARS = ["white", "yellow", "cyan", "green", "magenta", "red", "blue"]
+seen: dict = {}
 
 
 def check(ok: bool, what: str) -> None:
     print("ok  " if ok else "FAIL", what, flush=True)
     if not ok:
         os._exit(1)
+
+
+def bars(memory) -> list[str]:
+    """The colors across the picture in a tile."""
+    w, h = memory.width(), memory.height()
+    top = macwindow.IOSURFACE.IOSurfaceGetBaseAddress(objc.pyobjc_id(memory))
+    row = ctypes.string_at(top + memory.bytesPerRow() * (h // 3), w * 4)
+    pixels = (row[(2 * i + 1) * w // 14 * 4:][:3] for i in range(7))  # blue, green, red
+    return [COLORS[(p[2] > 127) * 4 + (p[1] > 127) * 2 + (p[0] > 127)] for p in pixels]
+
+
+def look(names: list[str]) -> list[str]:
+    """What is wrong in the window. Runs on the main thread. `names` are the texts in the tiles."""
+    wrong, content = [], win.window.contentView()
+    surfaces = sorted(win.surfaces, key=lambda s: s.tile.index)
+    if not len(names) == len(surfaces) == len(content.subviews()):
+        wrong.append(f"{len(names)} tiles wanted, {len(surfaces)} known, {len(content.subviews())} in the window")
+    sx, sy = content.bounds().size.width / win.width, content.bounds().size.height / win.height
+    for s, name in zip(surfaces, names):
+        n, t, f, text = f"tile {s.tile.index + 1}", s.tile, s.box.frame(), s.label.stringValue()
+        want = t.x * sx, (win.height - t.y - t.h) * sy, t.w * sx, t.h * sy
+        if max(abs(a - b) for a, b in zip(want, (*f.origin, *f.size))) > 1:
+            wrong.append(f"{n} is at {f}, not at {want}")
+        if tuple(s.video.frame().size) != tuple(f.size) or tuple(s.layer.bounds().size) != tuple(f.size):
+            wrong.append(f"the video does not fill {n}")
+        if text != name or s.label.frame().size.width < 5 * len(name) or s.label.superview() != s.video.superview():
+            wrong.append(f"{n} says {text!r}, not {name!r}")
+        memory = s.layer.contents()
+        now = memory and (memory.hash(), memory.seed())
+        if "no video" in name:
+            if memory is not None:
+                wrong.append(f"{n} is not black")
+        elif memory is None or bars(memory) != BARS:
+            wrong.append(f"{n} shows {memory and bars(memory)}")
+        elif seen.get(t.index) == now:
+            wrong.append(f"{n} does not move")
+        seen[t.index] = now
+    awake, visible = bool(win.awake), bool(win.window.occlusionState() & NSWindowOcclusionStateVisible)
+    if awake != visible:
+        wrong.append(f"the display is kept awake: {awake}, but the window is visible: {visible}")
+    return wrong
+
+
+async def shows(names: list[str], what: str) -> None:
+    for _ in range(90):  # a camera that does not answer takes 10 seconds
+        await asyncio.sleep(0.5)
+        wrong = await asyncio.wrap_future(macwindow.on_main(look, names))
+        if not wrong:
+            break
+    check(not wrong, f"{what}: {'; '.join(wrong) or 'all right'}")
 
 
 def view(layout: int) -> dict:
@@ -65,7 +115,7 @@ def view(layout: int) -> dict:
 
 
 class Agent:
-    """Stands in for App: the same Wall and GstPlayer, but no console."""
+    """Stands in for App in drag and views: the same Wall and GstPlayer, but no console."""
 
     def __init__(self) -> None:
         self.loop, self.stop = None, asyncio.Event()
@@ -86,23 +136,13 @@ class Agent:
     async def resolve(self, cam: str, _channel: int) -> str:
         return f"{url}/{cam}"
 
-    def drawn(self) -> list:
-        sinks = [r.player.pipe and r.player.pipe.get_by_name("vsink") for r in self.wall.runners.values()]
-        # glimagesink is a bin around the sink that counts
-        return [s.iterate_sinks().next()[1].get_property("stats").get_value("rendered") if s else 0 for s in sinks]
-
-    async def all_play(self, tiles: int) -> None:
-        async with asyncio.timeout(20):
-            while not (len(self.drawn()) == tiles and min(self.drawn()) > 20):
-                await asyncio.sleep(0.1)
-
     async def drag(self) -> None:
+        names = [f"Cam {i}" for i in range(9)]
         await self.wall.apply(view(9))
-        await self.all_play(9)
+        await shows(names, "nine tiles")
         widths = await asyncio.to_thread(drag)
         check(len(widths) > 20, f"the drag gave {len(widths)} window widths")
-        check(not wrong_thread, f"visibleRect came from a video thread {len(wrong_thread)} times")
-        await self.all_play(9)
+        await shows(names, "after the drag")
         AppHelper.callAfter(win.window.performClose_, None)
 
     async def views(self) -> None:
@@ -111,10 +151,39 @@ class Agent:
             await asyncio.sleep(gap)
             await self.wall.apply(view(4))
             await asyncio.sleep(gap)
-        await self.all_play(4)
-        boxes = win.window.contentView().subviews().count()
-        check(boxes == len(win.surfaces) == 4, f"4 tiles wanted, {boxes} in the window")
+        await shows([f"Cam {i}" for i in range(4)], "the last view")
+        last = view(4)
+        last["liveview"]["slots"][1]["cameras"] = ["gone"]
+        last["cameras"].append({**last["cameras"][0], "id": "gone", "name": "Gate"})
+        await self.wall.apply(last)
+        await shows(["Cam 0", "Gate - no video", "Cam 2", "Cam 3"], "a camera that is not there")
         AppHelper.callAfter(NSApp().terminate_, None)
+
+
+async def adopt_and_stop() -> None:
+    """Runs next to the real App, in a thread of its own."""
+    protect = FakeProtect(layout=4)
+    protect.urls = {CAM_A: f"{url}/cam0", CAM_B: f"{url}/cam1", CAM_C: f"{url}/cam2"}
+    await protect.start()
+    ctx = ssl.create_default_context()
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    body = {"username": "ubnt", "password": "ubnt", "hosts": [f"127.0.0.1:{protect.port}"], "token": "t" * 32,
+            "protocol": "wss", "mode": 0, "nvr": "UNVR4", "controller": "Protect", "consoleId": "c", "consoleName": "UNVR"}
+    status = None
+    async with aiohttp.ClientSession() as session:
+        for _ in range(100):
+            try:
+                async with session.post(f"https://127.0.0.1:{cfg.device.mgmt_port}/api/adopt", json=body, ssl=ctx) as r:
+                    status = r.status
+                break
+            except aiohttp.ClientConnectionError:
+                await asyncio.sleep(0.2)
+    check(status == 200, f"the app takes the adoption: {status}")
+    await shows(["Front door", "Garage", "Garage"], "the view of the console")
+    asyncio.get_running_loop().call_later(10, lambda: check(False, "the app stops on SIGTERM"))
+    print("PASSED", flush=True)  # when the app now also ends with 0
+    os.kill(os.getpid(), signal.SIGTERM)
+    await asyncio.sleep(60)
 
 
 def mouse(kind, x: float) -> None:
@@ -151,5 +220,13 @@ def build() -> None:
 cfg = Config()
 cfg.display.decode_budget = 0
 win = macwindow.MacWindow(cfg)
-win.agent, make_window, win._build = Agent(), win._build, build
+make_window, win._build = win._build, build
+if story == "app":
+    folder = tempfile.TemporaryDirectory()
+    cfg.state_dir, cfg.controller.host = folder.name, "127.0.0.1"
+    cfg.device.ip, cfg.device.mac = "127.0.0.1", "02:11:22:33:44:55"
+    cfg.device.mgmt_port, cfg.device.discovery_port = map(int, sys.argv[3:5])
+    threading.Thread(target=lambda: asyncio.run(adopt_and_stop()), daemon=True).start()
+else:
+    win.agent = Agent()
 sys.exit(win.run())

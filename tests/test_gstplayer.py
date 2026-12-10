@@ -1,9 +1,11 @@
 """GstPlayer and the macOS window against real RTSP servers on this machine. Skipped where GStreamer is not installed."""
 
 import asyncio
+import socket
 import subprocess
 import sys
 import threading
+from collections import deque
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,8 @@ ENC, DEC = first("x264enc", "vtenc_h264", "openh264enc"), first("vtdec", "avdec_
 AAC = first("avenc_aac", "atenc", "fdkaacenc", "voaacenc")
 if not (ENC and DEC and AAC):
     pytest.skip("no H.264 or AAC encoder", allow_module_level=True)
+if ENC == "x264enc":
+    ENC += " tune=zerolatency speed-preset=ultrafast"  # or it holds back 3 seconds of video
 
 
 class Surface:
@@ -49,12 +53,19 @@ class Surface:
     def set_label(self, text):
         self.label = text
 
+    def clear(self):
+        pass
+
     def close(self):
         self.closed = True
 
 
 class Screen:
-    decoder, sink, audio_sink = DEC, "fakesink", "fakesink"
+    sink, audio_sink = "fakesink", "fakesink"
+
+    @staticmethod
+    def decoder(software):
+        return software or DEC
 
     async def add(self, _tile):
         self.surface = Surface()
@@ -65,7 +76,7 @@ class Server:
     """Serves /yard, /gate and, for the window, /cam0 to /cam8. Each one has video and sound."""
 
     def __init__(self):
-        self.setups, self.media = [], []
+        self.setups, self.media = [], deque(maxlen=9)  # a longer list would keep all old streams in memory
         server = GstRtspServer.RTSPServer.new()
         server.set_address("127.0.0.1")
         server.set_service("0")
@@ -136,6 +147,21 @@ async def test_plays_video_and_only_asks_for_sound_when_needed(rtsp, audio, stre
 
 
 @pytest.mark.asyncio
+async def test_broken_sound_does_not_stop_the_video(rtsp):
+    """A screen without speakers, for example. The player starts again without sound."""
+    p, surface = await opened()
+    p.screen.audio_sink = "identity error-after=3 ! fakesink"
+    await play(p, f"{rtsp.url}/yard", audio=True)
+    async with asyncio.timeout(15):
+        await p.ended()
+    rtsp.setups.clear()
+    await play(p, f"{rtsp.url}/yard", audio=True)
+    await until(lambda: len(surface.frames) == 2 and surface.frames[1] > 20)
+    assert len(rtsp.setups) == 1 and surface.label == "Yard" and not p._ended.is_set()
+    await p.close()
+
+
+@pytest.mark.asyncio
 async def test_the_next_camera_replaces_the_one_before(rtsp):
     p, surface = await opened()
     await play(p, f"{rtsp.url}/yard")
@@ -152,7 +178,7 @@ async def test_the_next_camera_replaces_the_one_before(rtsp):
 async def test_a_stopped_stream_leaves_nothing_behind(rtsp):
     """Every stream that stays in memory keeps its sockets open. After about 500 no camera can connect."""
     p, surface = await opened()
-    alive = set()
+    alive, good = set(), 0
     for i, path in enumerate(("yard", "nothing", "gate", "nothing", "yard")):
         await play(p, f"{rtsp.url}/{path}")
         alive.add(i)
@@ -160,8 +186,8 @@ async def test_a_stopped_stream_leaves_nothing_behind(rtsp):
         if path == "nothing":
             await p.ended()
         else:
-            streams = len(surface.frames)
-            await until(lambda: len(surface.frames) > streams - 1 and surface.frames and surface.frames[-1] > 3)
+            good += 1
+            await until(lambda: len(surface.frames) == good and surface.frames[-1] > 3)
     await p.close()
     await until(lambda: not alive)
 
@@ -181,7 +207,7 @@ async def test_a_stream_that_is_not_there_says_so_until_video_comes(rtsp):
 
 @pytest.mark.asyncio
 async def test_a_stream_that_stalls_ends(rtsp, monkeypatch):
-    monkeypatch.setattr(gstplayer, "STALL_MS", 1500)
+    monkeypatch.setattr(gstplayer, "STALL", 1.5)
     p, surface = await opened()
     await play(p, f"{rtsp.url}/yard")
     await until(lambda: surface.frames and surface.frames[0] > 10)
@@ -191,6 +217,18 @@ async def test_a_stream_that_stalls_ends(rtsp, monkeypatch):
     async with asyncio.timeout(10):
         await p.ended()
     assert surface.label == "Yard - no video"
+    await p.close()
+
+
+@pytest.mark.asyncio
+async def test_a_decoder_that_gives_no_pictures_ends(rtsp, monkeypatch):
+    monkeypatch.setattr(gstplayer, "STALL", 1.5)
+    p, surface = await opened()
+    p.screen.decoder = lambda _software: "identity drop-probability=1"
+    await play(p, f"{rtsp.url}/yard")
+    async with asyncio.timeout(10):
+        await p.ended()
+    assert surface.label == "Yard - no video" and surface.frames == [0]
     await p.close()
 
 
@@ -217,7 +255,7 @@ async def test_a_server_that_says_play_but_sends_nothing_ends(monkeypatch, hang_
                     writer.close()
                     return
 
-    monkeypatch.setattr(gstplayer, "STALL_MS", 1500)
+    monkeypatch.setattr(gstplayer, "STALL", 1.5)
     played = asyncio.Event()
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     p, surface = await opened()
@@ -230,12 +268,33 @@ async def test_a_server_that_says_play_but_sends_nothing_ends(monkeypatch, hang_
     server.close()
 
 
+def free_port(kind) -> str:
+    with socket.socket(socket.AF_INET, kind) as s:
+        s.bind(("127.0.0.1", 0))
+        return str(s.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def other_server():
+    """An RTSP server in a process of its own, so that it does not wait for this one."""
+    server = subprocess.Popen([sys.executable, __file__], stdout=subprocess.PIPE, text=True)
+    yield server.stdout.readline().strip()
+    server.terminate()
+    server.wait(10)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="the window is macOS only")
-@pytest.mark.parametrize("story", ["drag", "views"])
-def test_the_window_survives(rtsp, story):
+@pytest.mark.parametrize("story", ["drag", "views", "app"])
+def test_the_window(other_server, story):
     """The stories are in window_app.py."""
     pytest.importorskip("AppKit")
-    run = subprocess.run([sys.executable, Path(__file__).with_name("window_app.py"), story, rtsp.url],
-                         capture_output=True, text=True, timeout=90)
+    run = subprocess.run([sys.executable, Path(__file__).with_name("window_app.py"), story, other_server,
+                          free_port(socket.SOCK_STREAM), free_port(socket.SOCK_DGRAM)],
+                         capture_output=True, text=True, timeout=180)
     assert run.returncode == 0 and "PASSED" in run.stdout, \
         f"exit {run.returncode}\n{run.stdout[-3000:]}\n{run.stderr[-3000:]}"
+
+
+if __name__ == "__main__":
+    print(Server().url, flush=True)
+    GLib.MainLoop().run()

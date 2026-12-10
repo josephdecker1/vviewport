@@ -22,13 +22,13 @@ A real Viewport is an Android box. Protect talks to it in four ways. vviewport d
 | 1. Discovery | Answers Protect's UDP 10001 query with a list of fields (MAC, IP, firmware, model "UP Viewport", system ID 0xe980, and more) | Sends the same answer. The bytes match two answers captured from a real Viewport, field for field. |
 | 2. Adoption | Runs HTTPS on port 8080. Protect calls `POST /api/adopt` with a token and its own address. | Same endpoint, same default logins (`ubnt`/`ubnt` and `ui`/`ui`), same "Success" answer. |
 | 3. Control | Opens a WebSocket to Protect on port 7442 (protocol "ucp4"). Protect sends the live view (`configure`). | Same connection, same headers and binary message format. Answers `getInfo`, `networkStatus`, `changeUserPassword`, `configure`, `enableUpdatesChannel`, and asks `getConsoleInfo`. |
-| 4. Video | Asks `getStreamAlias` for each camera, then pulls the stream from Protect. | Asks the same, then plays the RTSP address Protect gives back (`rtsp://console:7447/...`) with mpv. |
+| 4. Video | Asks `getStreamAlias` for each camera, then pulls the stream from Protect. | Asks the same, then plays the RTSP address Protect gives back (`rtsp://console:7447/...`). |
 
 A second WebSocket (protocol "updates") carries camera changes, such as motion. vviewport uses
 it to switch tiles that cycle on motion.
 
-The screen is a bare X server with one mpv window per tile. The 16 layouts are the fixed
-Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
+The screen is a bare X server with one mpv window per tile, or on a Mac one window for all tiles.
+The 16 layouts are the fixed Viewport layouts. Slot 1 of the live view goes into tile 1, and so on.
 
 ### Where the protocol facts come from
 
