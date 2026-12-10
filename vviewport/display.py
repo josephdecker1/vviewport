@@ -185,6 +185,7 @@ class TileRunner:
         self.pos = 0
         self.motion = asyncio.Event()
         self.task: Optional[asyncio.Task] = None
+        self._last_url: dict[str, str] = {}
         self.current: Optional[str] = None
 
     def start(self) -> None:
@@ -205,29 +206,39 @@ class TileRunner:
             self.motion.set()
 
     async def _url(self, cam: str) -> str:
-        """Ask for a new address every time. Protect refuses one that is a few hours old."""
+        """Ask for a new address every time: Protect refuses one that is a few hours old. If Protect cannot
+        answer, try the last one, because the video port can be up while the control channel is down."""
         cid = channel_for(self.wall.cameras.get(cam, {}), self.plan.channel or 0)
-        return await self.wall.resolver(cam, cid if cid is not None else 0)
+        try:
+            self._last_url[cam] = await self.wall.resolver(cam, cid if cid is not None else 0)
+        except Exception:  # noqa: BLE001
+            if cam not in self._last_url:
+                raise
+        return self._last_url[cam]
 
     async def _run(self) -> None:
         p = self.plan
-        await self.player.open()
         failures = 0
+        try:
+            await self.player.open()
+        except Exception as exc:  # noqa: BLE001 - load() starts the player again
+            LOG.warning("Tile %d: the player did not open: %s", p.tile.index + 1, exc)
         while True:
+            self.motion.clear()  # before the pick, so motion during the address request still counts
             cam = p.cameras[self.pos % len(p.cameras)]
             self.current = cam
             info = self.wall.cameras.get(cam, {})
             try:
                 url = await self._url(cam)
+                name = str(info.get("name") or "") if self.wall.cfg.show_names else ""
+                await self.player.load(url, name=name, audio=p.audio, software=p.software, volume=self.wall.volume)
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("Tile %d: no stream for %s: %s", p.tile.index + 1, info.get("name", cam), exc)
                 failures += 1
+                self.pos += 1  # a tile with several cameras moves on
                 await asyncio.sleep(min(30, 2 * failures))
                 continue
-            name = str(info.get("name") or "") if self.wall.cfg.show_names else ""
-            await self.player.load(url, name=name, audio=p.audio, software=p.software, volume=self.wall.volume)
             started = time.monotonic()
-            self.motion.clear()
             ended = asyncio.create_task(self.player.ended())
             waiters = {ended, asyncio.create_task(self.motion.wait())}
             timer = None
@@ -243,6 +254,8 @@ class TileRunner:
                 ran = time.monotonic() - started
                 failures = 0 if ran > 60 else failures + 1
                 LOG.info("Tile %d: stream of %s ended after %.0fs", p.tile.index + 1, info.get("name", cam), ran)
+                if ran <= 60:
+                    self.pos += 1  # offline camera: a tile with several cameras moves on
                 await asyncio.sleep(min(30, 1 + 2 * failures))
                 continue
             if timer is not None and timer in done:

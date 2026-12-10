@@ -26,7 +26,7 @@ host = "192.168.1.1"          # FILL IN: your UniFi console IP. Only it may adop
 [display]
 backend = "mpv"               # "log" = no video, only log what would play
 width = 3456                  # FILL IN: physical pixels, not the "looks like" size
-height = 2170                 # FILL IN: physical height minus the menu bar and the Dock (2234 - 64 here)
+height = 2170                 # FILL IN: physical height minus the menu bar (2234 - 64 here). Hide the Dock, or subtract it too
 quality = "auto"
 decode_budget = 248832000     # 4x the Pi 3 limit. Apple silicon has headroom.
 max_stream_pixels = 0         # no size limit on a Mac
