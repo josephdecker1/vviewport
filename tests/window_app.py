@@ -6,7 +6,8 @@ what went wrong. After each step every tile must be in its place, with its own n
 drag   A person drags the window edge while nine tiles play, then closes the window.
 views  Protect changes the live view many times, also while tiles still start. The window must show exactly the last
        view. A tile must be black when its camera is not there, and from the moment that its stream ends until it
-       plays again. Then the person quits the app.
+       plays again. A tile that changes between three cameras never shows one under the name of another. Then the
+       person quits the app.
 app    The whole app with a small stand-in for Protect: adoption, four tiles, and a clean stop on SIGTERM.
 
 The window is on top but almost invisible.
@@ -51,6 +52,7 @@ story, url = sys.argv[1:3]
 logging.basicConfig(level=logging.INFO)
 macwindow.TITLE = "vviewport test"
 COLORS = ["black", "blue", "green", "cyan", "red", "magenta", "yellow", "white"]
+WIDTHS = {**{f"Cam {i}": 320 + 32 * i for i in range(9)}, "Front door": 320, "Garage": 352}  # see Server
 BARS = ["white", "yellow", "cyan", "green", "magenta", "red", "blue"]
 seen: dict = {}
 
@@ -61,13 +63,22 @@ def check(ok: bool, what: str) -> None:
         os._exit(1)
 
 
+def rows(memory, plane: int, first: int, count: int) -> list[bytes]:
+    """Brightness (plane 0) or colors (plane 1) of a picture."""
+    ref = objc.pyobjc_id(memory)
+    top, pitch = macwindow.address(ref, plane), macwindow.row_bytes(ref, plane)
+    return [ctypes.string_at(top + (first + i) * pitch, memory.width()) for i in range(count)]
+
+
 def bars(memory) -> list[str]:
     """The colors across the picture in a tile."""
-    w, h = memory.width(), memory.height()
-    top = macwindow.IOSURFACE.IOSurfaceGetBaseAddress(objc.pyobjc_id(memory))
-    row = ctypes.string_at(top + memory.bytesPerRow() * (h // 3), w * 4)
-    pixels = (row[(2 * i + 1) * w // 14 * 4:][:3] for i in range(7))  # blue, green, red
-    return [COLORS[(p[2] > 127) * 4 + (p[1] > 127) * 2 + (p[0] > 127)] for p in pixels]
+    w, h, out = memory.width(), memory.height(), []
+    light, color = rows(memory, 0, h // 3, 1)[0], rows(memory, 1, h // 6, 1)[0]
+    for x in ((2 * i + 1) * w // 28 * 2 for i in range(7)):
+        y, u, v = 1.164 * (light[x] - 16), color[x] - 128, color[x + 1] - 128
+        red, green, blue = y + 1.793 * v, y - 0.213 * u - 0.533 * v, y + 2.112 * u
+        out.append(COLORS[(red > 127) * 4 + (green > 127) * 2 + (blue > 127)])
+    return out
 
 
 def look(names: list[str]) -> list[str]:
@@ -87,8 +98,8 @@ def look(names: list[str]) -> list[str]:
         if text != name or s.label.frame().size.width < 5 * len(name) or s.label.superview() != s.video.superview():
             wrong.append(f"{n} says {text!r}, not {name!r}")
         memory = s.layer.contents()
-        if "no video" in text and memory is not None:
-            check(False, f"{n} says {text!r} and still shows a picture")
+        if memory is not None:
+            check(memory.width() == WIDTHS.get(text), f"{n} says {text!r} and shows a picture of {memory.width()} pixels")
         now = memory and (memory.hash(), memory.seed())
         if "no video" in name:
             if memory is not None:
@@ -151,12 +162,12 @@ class Agent:
         AppHelper.callAfter(win.window.performClose_, None)
 
     async def views(self) -> None:
-        odd = macwindow.Picture(322, 3)  # macOS wants longer rows than 322 pixels
-        rows = [bytes([i + 1]) * 322 * 4 for i in range(3)]
-        odd.write(b"".join(rows))
-        top = macwindow.IOSURFACE.IOSurfaceGetBaseAddress(odd.ref)
-        check(odd.pitch > odd.row and [ctypes.string_at(top + i * odd.pitch, odd.row) for i in range(3)] == rows,
-              f"a picture with rows of {odd.row} bytes in memory with rows of {odd.pitch}")
+        odd = macwindow.Picture(322, 3, "ITU_R_709_2", b"420v")  # macOS wants longer rows than 322 pixels
+        want = [bytes([i + 1]) * 322 for i in range(5)]  # three rows of brightness, two of colors
+        odd.write(b"".join(w + b"rest" for w in want), (326, 326), (0, 3 * 326))
+        pitch = macwindow.row_bytes(odd.ref, 0)
+        check(pitch > 326 and rows(odd.memory, 0, 0, 3) + rows(odd.memory, 1, 0, 2) == want,
+              f"a picture with rows of 326 bytes in memory with rows of {pitch}")
         for gap in (0, 0.005, 0.02, 0.1, 0.2, 0.22, 0.24, 0.26, 0.28, 0.3, 0.2, 0.25, 0.3):
             await self.wall.apply(view(9))
             await asyncio.sleep(gap)
@@ -173,6 +184,27 @@ class Agent:
         last["cameras"].append({**last["cameras"][0], "id": "gone", "name": "Gate"})
         await self.wall.apply(last)
         await shows(["Cam 0", "Gate - no video", "Cam 2", "Cam 3"], "a camera that is not there")
+        last["liveview"]["slots"][0] = {"cameras": ["cam0", "cam5", "cam8"], "cycleInterval": 1}
+        await self.wall.apply(last)
+        player = next(r for r in self.wall.runners.values() if r.plan.tile.index == 0).player
+        while not player.surface:
+            await asyncio.sleep(0.01)
+        surface, shown, memories, most = player.surface, [], set(), 0
+        for _ in range(500):
+            await asyncio.sleep(0.02)
+            name, memory = await asyncio.wrap_future(macwindow.on_main(
+                lambda: (surface.label.stringValue(), surface.layer.contents())))
+            if memory is None:
+                memories = set()
+                continue
+            check(memory.width() == WIDTHS[name], f"{name} has {memory.width()} pixels")
+            memories.add(memory.hash())
+            most = max(most, len(memories))
+            if shown[-1:] != [name]:
+                shown.append(name)
+        check(shown[1:5] in (["Cam 5", "Cam 8", "Cam 0", "Cam 5"], ["Cam 8", "Cam 0", "Cam 5", "Cam 8"]),
+              f"one tile shows three cameras in turn: {shown}")
+        check(most == 3, f"a camera uses {most} pieces of memory in turn, so macOS never reads one that is being written")
         AppHelper.callAfter(NSApp().terminate_, None)
 
 

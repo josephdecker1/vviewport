@@ -288,7 +288,8 @@ class Agent:
         self.wall.player_factory = lambda t: piscreen.GstPlayer(t, screen)
         screen.audio_sink = "fakesink"
         kms.Plane.show = lambda plane, fb, size, place, *rest: show(
-            plane, fb, (size[0] // 4, size[1]), (*place[:2], size[0] // 4, size[1]), *rest)
+            plane, fb, (size[0] // 4, min(size[1], place[3])),
+            (*place[:2], size[0] // 4, min(size[1], place[3])), *rest)  # the lines that fit
         for i in range(12):
             await self.wall.apply(view((1, 9, 4, 5)[i % 4]))
             await asyncio.sleep((0, 0.1, 0.6, 1.5)[i % 4])
@@ -298,11 +299,12 @@ class Agent:
             await asyncio.sleep(0.1)
             later, wrong = Picture(d), []
             for t in tiles(5, d.width, d.height, cfg.display.gap):
-                x, y, _, _ = fit(t, 320 + 32 * t.index, 240)
-                lines = [p[0] for p in pic.part(x + 20, y, 1, 240)]
+                x, y, _, h = fit(t, 320 + 32 * t.index, 240)
+                h = min(h, 240)
+                lines = [p[0] for p in pic.part(x + 20, y, 1, h)]
                 if any((b - a) % 200 != 1 for a, b in zip(lines, lines[1:])):
                     wrong.append(f"tile {t.index + 1} shows {lines[:5]}")
-                elif lines == [p[0] for p in later.part(x + 20, y, 1, 240)]:
+                elif lines == [p[0] for p in later.part(x + 20, y, 1, h)]:
                     wrong.append(f"tile {t.index + 1} does not move")
                 if not label(pic, t, f"Camera {t.index}"):
                     wrong.append(f"tile {t.index + 1} has the wrong name")
