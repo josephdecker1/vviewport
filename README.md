@@ -93,13 +93,16 @@ There are three ways to show them (`[display] backend`):
   and Python 1 %. With the drivers and the Wi-Fi the board was 80 % idle, at 47 °C. Nine streams of 640x360 played on the
   emulated Pi Zero. With the test server on the same processor they took about 31 %.
 - With `kms`, each picture waits 0.3 seconds after the camera made it, and then goes to the decoder. Wi-Fi stands still now and
-  then: on a Pi Zero W for 0.1 to 0.24 seconds, several times in 10 seconds. The wait keeps the video at its pace through that.
-  The Mac window waits 0.1 seconds for the same reason.
+  then: on a Pi Zero W mostly for 0.1 to 0.24 seconds, several times in 10 seconds, and once for 0.37 seconds. The wait keeps
+  the video at its pace through the short ones. A longer stall still shows, 0.3 seconds shorter. The Mac window waits 0.1 seconds
+  for the same reason. The wait counts on the clock of the camera: one that runs much too slow or too fast loses part of it.
 - Some cameras do not say in their parameter sets how many pictures may come out of order. The decoder of the Pi then holds back
   as many as the H.264 level allows, up to 16, and gives them out in a burst at each key picture. On a Pi Zero W this made two of
   three cameras wait 0.27 and 1.05 seconds, and stand still that long every few seconds. `vvplay` adds the line that says none
   come out of order, as the WebRTC library does (`sps_vui_rewriter.cc`). A camera that then sends B pictures starts again once,
-  with its sets as they are. After the change the decoder took 5 to 10 ms for each camera.
+  with its sets as they are. After the change the decoder took 5 to 10 ms for each camera. Such a camera plays, but less
+  smoothly: its pictures go to the decoder in groups. And the tile keeps the sets as they are for the cameras that follow on it,
+  until the view changes. No camera that we measured sends B pictures.
 - When the decoder is slower than the cameras, a tile with `kms` does not fall behind more and more. A second behind, it leaves out
   what waits and goes on with the next key picture. UniFi cameras send one every 2 to 4 seconds, so the picture can stand still that
   long. The journal then says "stays live only with gaps". A lower `decode_budget` helps. The same line can come after the

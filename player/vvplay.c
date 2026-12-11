@@ -8,8 +8,8 @@
  * network packet: on a small board the waking up costs more than the work.
  *
  * Each picture waits until HOLD seconds after the camera made it. Wi-Fi stands still now and then, and then brings several
- * pictures at once. On a Pi Zero W that was 0.1 to 0.24 seconds, several times in 10 seconds (2026-12-11). Without the wait
- * every tile stops for that long and then jumps.
+ * pictures at once. On a Pi Zero W that was mostly 0.1 to 0.24 seconds, several times in 10 seconds, once 0.37 seconds
+ * (2026-12-11). Without the wait every tile stops for that long and then jumps. A longer stall still shows, less the wait.
  *
  * piscreen.py starts it, with one end of a Unix socket as standard input. Each message is one line, and may have data
  * after the line:

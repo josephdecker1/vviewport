@@ -38,7 +38,7 @@ def play(program, tmp_path):
 
 
 def sps(w, h, *, profile=77, crop_right=0, crop_bottom=0, fields=False, order=0, scaling=False, colors=None, full=False, shape=0,
-        offset=-3, in_order=False, reorder=0):
+        offset=-3, in_order=False, reorder=0, refs=1):
     """A sequence parameter set. w and h are whole blocks of 16, the crop is in pixels. colors: the number of the matrix.
     in_order: with the bitstream restriction (H.264 E.1.1) that says how many pictures may come out of order (reorder)."""
     b = ""
@@ -67,7 +67,7 @@ def sps(w, h, *, profile=77, crop_right=0, crop_bottom=0, fields=False, order=0,
         ue(2)
     if order == 1:
         bits(0, 1), se(offset), se(2), ue(2), se(5), se(-5)
-    ue(1), bits(0, 1), ue(w // 16 - 1), ue(h // 16 // (1 + fields) - 1), bits(not fields, 1)
+    ue(refs), bits(0, 1), ue(w // 16 - 1), ue(h // 16 // (1 + fields) - 1), bits(not fields, 1)
     if fields:
         bits(0, 1)
     bits(1, 1), bits(bool(crop_right or crop_bottom), 1)
@@ -89,7 +89,7 @@ def sps(w, h, *, profile=77, crop_right=0, crop_bottom=0, fields=False, order=0,
             bits(1, 8), bits(1, 8), bits(colors, 8)
         bits(0, 5), bits(in_order, 1)  # chroma location, timing, two HRDs, picture structure
         if in_order:
-            bits(1, 1), ue(2), ue(1), ue(16), ue(16), ue(reorder), ue(1)
+            bits(1, 1), ue(2), ue(1), ue(16), ue(16), ue(reorder), ue(max(refs, reorder, 1))
     b += "1" + "0" * (-len(b) - 1 & 7)
     out, zeros = bytearray(), 0
     for byte in int(b, 2).to_bytes(len(b) // 8, "big"):
@@ -256,23 +256,47 @@ def test_a_new_size_ends_the_stream(play):
     assert len(pictures) == 4 and end["end"] == "the camera changed its picture to 640x360"
 
 
-IN_ORDER = [sps(640, 368, crop_bottom=8), sps(640, 368, crop_bottom=8, colors=1), sps(960, 720, colors=1, full=True, shape=255),
-            sps(1920, 1088, crop_bottom=8, fields=True, profile=100, scaling=True), sps(720, 576, order=1, offset=-2 ** 29)]
-
-
-@pytest.mark.parametrize("n", range(len(IN_ORDER)))
-def test_the_sets_say_that_the_pictures_stay_in_order(play, n):
-    """Without that, the decoder of the Pi holds back up to 16 pictures before the first comes out, and again after each key
-    picture. In the connection and in the description of the stream. The rest of the set stays as it was."""
-    data = IN_ORDER[n]
-    said = sps(*{0: (640, 368), 1: (640, 368), 2: (960, 720), 3: (1920, 1088), 4: (720, 576)}[n], **[
-        dict(crop_bottom=8), dict(crop_bottom=8, colors=1), dict(colors=1, full=True, shape=255),
-        dict(crop_bottom=8, fields=True, profile=100, scaling=True), dict(order=1, offset=-2 ** 29)][n], in_order=True)
-    assert said != data
+def said_by_vvplay(play, data):
+    """The set as vvplay gives it to the decoder: from the connection, and from the description of the stream."""
     pictures, end = play(OK + Camera().together(data, PPS, KEY, last=True))
-    assert pictures == [START + said + START + PPS + START + KEY] and end["end"] == ""
-    pictures, _ = play(OK + b"".join(Camera().pieces(KEY)), sets=START + data + START + PPS)
-    assert pictures == [START + said + START + PPS + START + KEY]
+    assert len(pictures) == 1 and end["end"] == "", end
+    described, _ = play(OK + b"".join(Camera().pieces(KEY)), sets=START + data + START + PPS)
+    assert described == pictures
+    head, said, rest = pictures[0].split(START, 2)[0], pictures[0].split(START)[1], pictures[0].split(START, 2)[2]
+    assert head == b"" and rest == PPS + START + KEY
+    return said
+
+
+@pytest.mark.parametrize("how", [dict(crop_bottom=8), dict(crop_bottom=8, colors=1), dict(colors=1, full=True, shape=255),
+                                 dict(crop_bottom=8, fields=True, profile=100, scaling=True), dict(order=1, offset=-2 ** 29),
+                                 dict(refs=2), dict(refs=0), dict(refs=16, colors=6)])
+def test_the_sets_say_that_the_pictures_stay_in_order(play, how):
+    """Without that, the decoder of the Pi holds back up to 16 pictures before the first comes out, and again after each key
+    picture. The rest of the set stays as it was. The decoder may keep as many pictures as the set has references."""
+    w, h = (1920, 1088) if how.get("profile") else (720, 576) if "order" in how else (640, 368)
+    data, said = sps(w, h, **how), sps(w, h, **how, in_order=True)
+    assert said != data
+    assert said_by_vvplay(play, data) == said
+
+
+# The sets of three cameras, read on a Pi Zero W on 2026-12-11. ffmpeg's trace_headers read the changed ones without an error,
+# with all fields of the camera and then the restriction: no picture out of order, a buffer of one.
+REAL = [("674d001ee941405ff2c2000007d20001d53808", "674d001ee941405ff2c2000007d20001d5381b41108d40"),  # Main 3.0, timing
+        ("27640033ad00ce80a02ff966a020203e00000300020000030078604000f4240005b8dffff814",  # High 5.1: chroma location, timing, an
+         "27640033ad00ce80a02ff966a020203e00000300020000030078604000f4240005b8dffff81da08846a0"),  # HRD, picture structure
+        ("674d401f8d8d40780b7fe02dc040405000003e80000ea609da08846a", None)]  # Main 3.1, says it already
+
+
+@pytest.mark.parametrize("data,said", REAL)
+def test_the_sets_of_real_cameras(play, data, said):
+    data = bytes.fromhex(data)
+    assert said_by_vvplay(play, data) == (bytes.fromhex(said) if said else data)
+
+
+@pytest.mark.parametrize("data", [bytes.fromhex(REAL[1][0])[:30], sps(640, 368, refs=17)])
+def test_a_set_that_this_does_not_understand_stays_as_it_is(play, data):
+    """A set that ends inside its VUI, and one with more references than H.264 allows."""
+    assert said_by_vvplay(play, data) == data
 
 
 def test_a_set_that_says_it_already_stays_as_it_is(play):
