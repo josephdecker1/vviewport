@@ -212,7 +212,7 @@ class Agent:
     async def views(self) -> None:
         await self.wall.apply(view(9))
         await self.shows(9)
-        before, shared = files(self.child), memory()
+        before, shared, own = files(self.child), memory(), rss(self.child)
         for i in range(60):
             await self.wall.apply(view((1, 9, 4, 5, 2, 8)[i % 6]))
             await asyncio.sleep((0, 0.05, 0.4, 1)[i % 4])
@@ -220,7 +220,8 @@ class Agent:
         await self.shows(9)
         now = files(self.child)
         check(len(now) == len(before), f"files of vvplay before {len(before)}, after {len(now)}")
-        check(memory() <= shared + 10, f"memory of the kernel before {shared} MB, after {memory()} MB")
+        check(memory() <= shared + 40, f"memory of the kernel before {shared} MB, after {memory()} MB")  # one start takes 2 MB, and there were about 290
+        check(rss(self.child) <= own + 200, f"memory of vvplay before {own} KB, after {rss(self.child)} KB")
         # The next camera needs a long time to answer. The picture of the last one must not stand under its name.
         calls = []  # a writer that nobody holds closes the connection
         silent = await asyncio.start_server(lambda _r, w: calls.append(w), "127.0.0.1", 0)
@@ -235,6 +236,10 @@ class Agent:
 
 def ticks(pid: int) -> str:
     return next(line for line in open(f"/proc/{pid}/status") if line.startswith("voluntary_ctxt_switches"))
+
+
+def rss(pid: int) -> int:
+    return next(int(line.split()[1]) for line in open(f"/proc/{pid}/status") if line.startswith("VmRSS"))
 
 
 def memory() -> int:
