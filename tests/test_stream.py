@@ -267,6 +267,13 @@ def test_pictures_that_the_decoder_cannot_do(play):
         assert pictures == []
 
 
+def test_a_number_that_is_too_large(play):
+    """The largest step that a scaling list can write. The sanitizer sees an overflow."""
+    b = f"{0x67:08b}{100:08b}{0:08b}{31:08b}" + "1" + "010" + "1" + "1" + "0" + "1" + "1" + "0" * 31 + "1" * 30 + "0"
+    b += "1" * (-len(b) % 8)
+    play(OK + Camera().together(int(b, 2).to_bytes(len(b) // 8, "big"), PPS, KEY, last=True))
+
+
 def test_damaged_data(program, tmp_path):
     """Random damage, 20,000 times. The sanitizers watch each byte."""
     sets = START + sps(1920, 1088, crop_bottom=8, profile=100, scaling=True, colors=1, full=True) + START + PPS

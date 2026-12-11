@@ -80,11 +80,13 @@ There are three ways to show them (`[display] backend`):
 - With `kms` the display chip has limits too: nine tiles, and about 6,100 pixels in one line of all source pictures together
   (from the source of the Linux driver, not tried on a Pi). That is nine streams of 640 pixels. vviewport takes smaller streams
   when they do not fit, then leaves tiles blank. So a higher `decode_budget` does not give you more than nine.
-- Memory with `kms`: 25 MB for both processes, measured on an emulated Pi Zero with four cameras. The pictures come on top, in
-  memory that the chips share: about 8 MB for each camera of 1280x720, 3 MB for 640x360. `mpv` and X took 422 MB for
-  five tiles.
-- Processor time with `kms`: four cameras of 1280x720 take about 8 % of a Pi Zero. That is an estimate from an emulated
-  Pi Zero with a model of its caches. Wi-Fi comes on top.
+- Memory with `kms`: 23 MB for the Python process and 0.4 MB for `vvplay`, measured on an emulated Pi Zero without the part that
+  talks to Protect. That part takes about 4 MB more (measured on 64-bit Linux). The pictures come on top, in memory that the
+  chips share: about 8 MB for each camera of 1280x720, 3 MB for 640x360. `mpv` and X took 422 MB for five tiles.
+- Processor time with `kms`: about 8 % of a Pi Zero for four streams of 1280x720 at 30 fps. To play these four, set a higher
+  `decode_budget`. This is an estimate from an emulated Pi Zero with a model of its caches, and with stand-ins for the chips.
+  The real drivers of the display, the decoder and the Wi-Fi come on top. Nobody has measured them yet. Nine streams of 640x360
+  played on the emulated Pi Zero. With the test server on the same processor they took about 31 %.
 - The other numbers are estimates. The test plan has you check them.
 
 With the `mpv` backend on a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger

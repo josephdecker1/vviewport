@@ -75,7 +75,7 @@ static bool read_sps(const uint8_t *d, int len, struct sps *out)
             for (int i = 0; i < 8; i++)
                 if (bits(&b, 1))
                     for (int j = 0, last = 8, next = 8; j < (i < 6 ? 16 : 64); j++) {
-                        if (next) next = (last + delta(&b)) & 255;
+                        if (next) next = ((unsigned)last + delta(&b)) & 255;
                         if (next) last = next;
                     }
     }

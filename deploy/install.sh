@@ -1,12 +1,12 @@
 #!/bin/sh
 # Installs the virtual Viewport on Raspberry Pi OS Lite or Debian. Run from the project folder:
-#   sudo sh deploy/install.sh        a Raspberry Pi gets the version without a desktop, other computers get X and mpv
-#   sudo sh deploy/install.sh x11    X and mpv, also on a Raspberry Pi
+#   sudo sh deploy/install.sh        a Raspberry Pi Zero to 3 gets the version without a desktop, others get X and mpv
+#   sudo sh deploy/install.sh x11    X and mpv, also on a Raspberry Pi Zero to 3
 set -eu
 [ "$(id -u)" = 0 ] || { echo "Run with sudo"; exit 1; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 SCREEN=${1:-x11}
-[ $# = 0 ] && grep -qs "Raspberry Pi" /proc/device-tree/model && SCREEN=kms
+[ $# = 0 ] && grep -qsE "Raspberry Pi (Zero|[123] |Model|Compute Module [13])" /proc/device-tree/model && SCREEN=kms
 
 apt-get update
 if [ "$SCREEN" = kms ]; then

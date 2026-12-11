@@ -1,6 +1,6 @@
 """Runs the screen of the Pi (piscreen.py and vvplay) against a local RTSP server, on the kernel's virtual display.
 
-Usage: pi_app.py <wall|colors|refused|views> <rtsp url> [picture.ppm]. It prints PASSED and exits with 0, or prints what went wrong.
+Usage: pi_app.py <wall|colors|refused|silent|views> <rtsp url> [picture.ppm]. It prints PASSED and exits with 0, or prints what went wrong.
 It needs root, vkms, and a V4L2 decoder for H.264 with the multi-planar interface. tests/README.md says how to get them without a Pi.
 It reads back the picture that the display made and looks at the pixels.
 
@@ -8,12 +8,15 @@ wall      Nine cameras of different sizes, the third is offline. Eight play in t
           video". Then the connection of the fifth ends. It must turn black, say "no video", and come back.
 colors    Cameras that describe their colors in different ways. The bars must have the right colors.
 refused   The display has no room for all tiles. The ones without room must be black and say so, the others must play, and they
-          must come back when there is room. Tiles that play must not stop when others do not fit.
+          must come back when there is room. Tiles that play must not stop when others do not fit. vvplay must not ask the
+          display about a refused tile at each refresh.
+silent    A camera stops sending, and the connection stays open. Its tile must turn black after a while, and the others play on.
 views     Protect changes the live view many times, also while tiles still start. The screen must show exactly the last view, and
           nothing may stay behind.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import sys
@@ -204,6 +207,48 @@ class Agent:
         check(len(refusals) == len(dark), f"one line in the log for each: {refusals}")
         LIMIT.write_text(str(ROOM))
         await self.shows(9)
+        await self.wall.clear()
+        LIMIT.write_text("20000")
+        await self.wall.apply(view(9))
+        while not self.dark():
+            await asyncio.sleep(0.05)
+        LIMIT.write_text(str(ROOM))
+        await asyncio.sleep(4)
+        check(self.dark(), f"tiles that wait for their next try: {sorted(self.dark())}")
+        await self.shows(9)
+
+    async def silent(self) -> None:
+        lines, flow = [], asyncio.Event()  # a writer that nobody holds closes the connection
+        flow.set()
+
+        async def copy(reader, writer):
+            while data := await reader.read(1 << 16):
+                await flow.wait()
+                writer.write(data)
+
+        async def camera(reader, writer):
+            """Between the app and the test server."""
+            far = await asyncio.open_connection(host, int(port))
+            lines.extend((writer, far[1]))
+            with contextlib.suppress(ConnectionError):  # vvplay hangs up at a silent camera
+                await asyncio.gather(copy(reader, far[1]), copy(far[0], writer))
+        host, port = url.removeprefix("rtsp://").split(":")
+        relay = await asyncio.start_server(camera, "127.0.0.1", 0)
+
+        async def through_relay(cam: str, channel: int) -> str:
+            address = await self.resolve(cam, channel)
+            return address.replace(f":{port}", f":{relay.sockets[0].getsockname()[1]}") if cam == "cam1" else address
+        self.wall.resolver = through_relay
+        await self.wall.apply(view(4))
+        await self.shows(4)
+        flow.clear()
+        started, player = time.monotonic(), screen.players[1]
+        await asyncio.wait_for(player.ended(), 10)
+        took = time.monotonic() - started
+        check(piscreen.STALL - 0.5 < took < piscreen.STALL + 1, f"a silent camera ends after {took:.1f} s")
+        await self.shows(4, {1: "no video"})
+        flow.set()
+        await self.shows(4)
 
     @staticmethod
     def dark() -> dict:
@@ -261,6 +306,8 @@ if __name__ == "__main__":
     logging.getLogger("vviewport.piscreen").addHandler(Refusals())
     cfg = Config()
     cfg.display.decode_budget = 0
+    if story == "silent":
+        piscreen.STALL = 4
     screen = piscreen.PiScreen(cfg)
     screen.agent = Agent()
     started = time.monotonic()

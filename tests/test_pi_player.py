@@ -114,6 +114,49 @@ async def test_a_camera_that_does_not_answer(cameras, monkeypatch):
         await load(player)
 
 
+def sound_program(monkeypatch, tmp_path, script):
+    (tmp_path / "python").write_text(f"#!/bin/sh\n{script}\n")
+    (tmp_path / "python").chmod(0o755)
+    monkeypatch.setattr(piscreen.sys, "executable", str(tmp_path / "python"))
+
+
+@pytest.mark.asyncio
+async def test_sound_starts_and_ends_with_the_stream(cameras, monkeypatch, tmp_path):
+    sound_program(monkeypatch, tmp_path, f"echo $@ > {tmp_path}/said; exec cat >> {tmp_path}/said")
+    player = piscreen.PiPlayer(Tile(0, 0, 0, 640, 480), Screen())
+    await player.load("rtsp://x/y", name="Yard", audio=True, software=False, volume=30)
+    await player.set_volume(80)
+    for _ in range(100):
+        if (tmp_path / "said").exists() and "80" in (tmp_path / "said").read_text():
+            break
+        await asyncio.sleep(0.05)
+    assert (tmp_path / "said").read_text().split() == ["-m", "vviewport.sound", "rtsp://x/y", "30", "80"]
+    first = player.sound
+    assert first.poll() is None
+    player.heard("ended", player.number, "")
+    assert first.poll() is not None and player.sound is None
+    await load(player)
+    assert player.sound is None  # this camera has no sound
+    await player.close()
+
+
+@pytest.mark.asyncio
+async def test_a_dead_sound_process_does_not_disturb_the_video(cameras, monkeypatch, tmp_path):
+    """No speakers: the sound process ends by itself. Then somebody moves the volume in Protect."""
+    sound_program(monkeypatch, tmp_path, "exit 1")
+    player = piscreen.PiPlayer(Tile(0, 0, 0, 640, 480), Screen())
+    for end in (lambda: player.heard("ended", player.number, ""), None):
+        await player.load("rtsp://x/y", name="Yard", audio=True, software=False, volume=30)
+        player.sound.wait(5)
+        await player.set_volume(80)
+        await player.set_volume(90)
+        if end:
+            end()
+            await asyncio.wait_for(player.ended(), 1)
+    await load(player)  # the next camera
+    await player.close()
+
+
 @pytest.mark.asyncio
 async def test_without_names(cameras):
     """show_names = false. Only a refusal says something."""

@@ -46,6 +46,11 @@ def test_the_sound_follows_the_volume_and_ends_with_its_parent(rtsp, tmp_path): 
 
 
 def test_no_sound_from_a_camera_that_is_gone(rtsp):  # noqa: F811
-    run = subprocess.run([sys.executable, "-m", "vviewport.sound", "fakesink"], input=f"{rtsp.url}/nothing\n100\n", text=True,
-                         capture_output=True, timeout=20)
-    assert run.returncode in (0, 1)  # 0: the input ended first
+    run = subprocess.Popen([sys.executable, "-m", "vviewport.sound", "fakesink"], stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, bufsize=1)
+    run.stdin.write(f"{rtsp.url}/nothing\n100\n")  # and the input stays open
+    try:
+        assert run.wait(20) == 1 and "vviewport.sound: " in run.stderr.read()
+    finally:
+        run.kill()
+        run.wait()

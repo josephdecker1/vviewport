@@ -20,7 +20,7 @@ def vvplay():
     subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", PLAYER / "vvplay", PLAYER / "vvplay.c"], check=True)
 
 
-@pytest.mark.parametrize("story", ["wall", "colors", "refused", "views"])
+@pytest.mark.parametrize("story", ["wall", "colors", "refused", "silent", "views"])
 def test_the_screen_shows(vvplay, rtsp, story):  # noqa: F811
     """The stories are in pi_app.py."""
     if story == "refused" and not Path("/sys/module/vkms/parameters/lbm").exists():

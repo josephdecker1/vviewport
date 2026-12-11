@@ -94,7 +94,8 @@ class PiPlayer:
                          self.stream.sock.fileno())
         if audio:
             # The address goes through standard input, because everybody can read a command line.
-            self.sound = subprocess.Popen([sys.executable, "-m", "vviewport.sound"], stdin=subprocess.PIPE)
+            # No buffer: it would keep a line for a program that is dead, and then stdin.close() fails.
+            self.sound = subprocess.Popen([sys.executable, "-m", "vviewport.sound"], stdin=subprocess.PIPE, bufsize=0)
             self._tell_sound(url)
             self._tell_sound(volume)
 
@@ -128,7 +129,6 @@ class PiPlayer:
     def _tell_sound(self, what) -> None:
         try:
             self.sound.stdin.write(f"{what}\n".encode())
-            self.sound.stdin.flush()
         except OSError:
             pass  # no sound, for example a screen without speakers. The video plays on
 
