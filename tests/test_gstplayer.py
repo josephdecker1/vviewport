@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from pathlib import Path
 
@@ -82,6 +83,7 @@ class Server:
     """Serves /yard, /gate, the cameras of COLORS, and /cam0 to /cam8 for the window and the Pi. Each one has video and sound.
 
     Each cam has a width of its own (320, 352, 384 ...), so that a picture shows from which camera it comes.
+    /clock sends 30 pictures a second. Each is grey, and the grey says when it was made, see age() in pi_app.py.
     """
 
     def __init__(self):
@@ -99,6 +101,19 @@ class Server:
                 f"audiotestsrc is-live=true ! audioconvert ! {AAC} ! aacparse ! rtpmp4gpay name=pay1 pt=97 )")
             factory.connect("media-configure", lambda _f, media: self.media.append(media))
             server.get_mount_points().add_factory(f"/{path}", factory)
+        clock = GstRtspServer.RTSPMediaFactory.new()
+        clock.set_launch(f"( videotestsrc name=clock pattern=solid-color is-live=true ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 ! "
+                         f"{ENC} ! h264parse ! rtph264pay name=pay0 pt=96 config-interval=1 )")
+        clocks = deque(maxlen=2)
+        clock.connect("media-configure", lambda _f, media: clocks.append(media.get_element().get_by_name("clock")))
+        server.get_mount_points().add_factory("/clock", clock)
+
+        def tick():
+            grey = 20 + 3 * (int(time.time() * 2) % 64)
+            for c in clocks:
+                c.set_property("foreground-color", 0xFF000000 | grey * 0x010101)
+            return True
+        GLib.timeout_add(20, tick)
         server.connect("client-connected", lambda _s, client: client.connect(
             "setup-request", lambda _c, ctx: self.setups.append(ctx.uri.abspath)))
         threads = GstRtspServer.RTSPThreadPool.new()

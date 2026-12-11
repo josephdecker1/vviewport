@@ -40,6 +40,7 @@ BARS = [(1, 1, 1), (1, 1, 0), (0, 1, 1), (0, 1, 0), (1, 0, 1), (1, 0, 0), (0, 0,
 LIMIT = Path("/sys/module/vkms/parameters/lbm")  # only with the changed vkms: room in the display chip
 ROOM = 48 << 10  # as in a Pi 0 to 3
 PACE = Path("/sys/module/bcm2835_codec/parameters/pace_ms")  # the time that the decoder takes for a picture
+INSIDE = PACE.with_name("inside")  # the number of pictures that it takes before it is done with the first one
 
 
 def check(ok: bool, what: str) -> None:
@@ -112,7 +113,7 @@ class Agent:
         self.display = d = Display(self.child)
         self.empty = files(self.child)
         self.wall = Wall(cfg.display, d.width, d.height, lambda t: piscreen.PiPlayer(t, screen), self.resolve)
-        self.offline = -1
+        self.offline, self.clocks = -1, False
         if LIMIT.exists():
             LIMIT.write_text(str(ROOM))
         await getattr(self, story)()
@@ -132,7 +133,7 @@ class Agent:
 
     async def resolve(self, cam: str, _channel: int) -> str:
         n = int(cam[3:])
-        return f"{url}/{'nothing' if n == self.offline else f'cam{n % 9}'}"
+        return f"{url}/{'nothing' if n == self.offline else 'clock' if self.clocks else f'cam{n % 9}'}"
 
     async def shows(self, layout: int, dark: dict = {}) -> None:
         """Wait until the screen shows this layout. `dark`: tile -> what it says instead of playing."""
@@ -271,6 +272,12 @@ class Agent:
         flow.set()
         await self.shows(4)
 
+    def ages(self) -> list[float]:
+        """How old the two clocks on the screen are. They change each half second."""
+        pic = self.display.picture()
+        grey = [pic.rgb(t.x + t.w / 2, t.y + t.h / 2)[1] for t in tiles(2, self.display.width, self.display.height, cfg.display.gap)]
+        return [(int(time.time() * 2) - round((g - 20) / 3)) % 64 / 2 for g in grey]
+
     async def slow(self) -> None:
         async def copy(reader, writer):
             while not writer.is_closing() and (head := await reader.read(1)):
@@ -283,23 +290,29 @@ class Agent:
                     head += await reader.readuntil(b"\r\n\r\n")
                     data = await reader.readexactly(int((re.search(rb"(?i)content-length: *(\d+)", head) or [0, 0])[1]))
                 writer.write(head + data)
-        lines = await self.through(copy)
-        for speed, wait in (1, 8), (2, 14):
+        await self.through(copy)
+        self.clocks = True
+        INSIDE.write_text("300")
+        for speed, wait, limit in (1, 14, 5), (2, 24, 9):
             await self.wall.apply(view(2))
-            await self.shows(2)
-            PACE.write_text("100")  # 10 pictures a second, and the cameras send 15
-            await asyncio.sleep(wait)
-            await self.shows(2)
-            lines[-1]()  # vvplay sees the end of the connection after all data before it, so this is the age of its data
-            started, player = time.monotonic(), screen.players[1]
-            await asyncio.wait_for(player.ended(), 20)
-            late = time.monotonic() - started
+            for _ in range(20):
+                await asyncio.sleep(0.5)
+                if (ages := self.ages())[0] < 1.5 and ages[1] < 1.5:
+                    break
+            check(max(ages) < 1.5, f"the clocks of the cameras are on the screen, {ages} s old")
+            PACE.write_text("67")  # 15 pictures a second, and the cameras send 30
+            started, oldest = time.monotonic(), [0, 0]
+            while time.monotonic() - started < wait:
+                await asyncio.sleep(0.2)
+                oldest = [max(a, b) for a, b in zip(oldest, self.ages())]
             PACE.write_text("0")
-            check(late < 1.5, f"time stamps x {speed}: the tile is {late:.1f} s behind its camera")
+            check(oldest[0] < 5 and oldest[1] < limit, f"time stamps x {speed}: the oldest pictures in {wait} s were {oldest} s old")
             said = sorted(line.split(" stays")[0] for line in warnings if "only with gaps" in line)
             check(said == ["Tile 1", "Tile 2"], f"one line in the log for each: {said}")
             warnings.clear()
             await self.wall.clear()
+        self.clocks = False
+        INSIDE.write_text("8")
         # A pause of the program is no slow decoder. The tiles catch up and leave nothing out.
         await self.wall.apply(view(2))
         await self.shows(2)

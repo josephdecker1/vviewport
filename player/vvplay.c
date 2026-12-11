@@ -42,6 +42,7 @@
 
 #define TILES 16
 #define INPUTS 3                                 /* H.264 pictures on their way to the decoder, for each camera */
+#define INSIDE 24                                /* pictures in the decoder. H.264 lets it hold back 16, and some are on their way */
 #define OUTPUTS 5                                /* on the screen, on its way there, and three for the decoder */
 #define READ (16 << 10)                          /* as much at a time as the first cache of the processor holds */
 #define RETRY 10                                 /* seconds until the display gets a tile again that it refused */
@@ -72,6 +73,8 @@ struct tile {
     unsigned in_free;                            /* one bit for each */
     int in_now, outs;
     int inside;                                  /* pictures that went into the decoder and did not come out */
+    unsigned room;                               /* so many may be inside at a time */
+    unsigned given, done;                        /* the number of the last picture that went in, and of the last one that came out */
     uint32_t fb[VIDEO_MAX_FRAME];
     int next, sent, shown;                       /* decoded, on its way to the screen, on the screen. -1: none */
     bool placed, refused;
@@ -195,6 +198,7 @@ static int queue(struct tile *t, int type, int index, int used)
 {
     struct v4l2_plane p;
     struct v4l2_buffer b = buffer(type, &p, index, used);
+    b.timestamp.tv_sec = t->given;               /* the driver gives it to the picture that comes out */
     return call(t->dev, VIDIOC_QBUF, &b);
 }
 
@@ -202,7 +206,10 @@ static int dequeue(struct tile *t, int type)     /* the index of a buffer that t
 {
     struct v4l2_plane p;
     struct v4l2_buffer b = buffer(type, &p, 0, 0);
-    return call(t->dev, VIDIOC_DQBUF, &b) ? -1 : (int)b.index;
+    if (call(t->dev, VIDIOC_DQBUF, &b)) return -1;
+    unsigned number = b.timestamp.tv_sec;
+    if (type == OUT) t->done = number > t->done && number <= t->given ? number : t->done + (t->done < t->given);
+    return b.index;
 }
 
 static void give_back(struct tile *t, int *index)
@@ -283,6 +290,10 @@ static bool take_buffer(struct stream *s)
 {
     struct tile *t = (struct tile *)s;
     if (t->skips) return false;
+    if (t->given - t->done >= t->room) {         /* more would only get old inside the decoder, where nobody sees it */
+        if (now - t->last < LATE) return false;
+        t->room++;                               /* nothing comes out: this decoder needs more before it starts */
+    }
     if (t->dev < 0) {
         t->dev = open(decoder, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (t->dev < 0 || !inputs_on(t) || !outputs_on(t)) {
@@ -303,6 +314,7 @@ static bool take_buffer(struct stream *s)
 static void give_picture(struct stream *s)
 {
     struct tile *t = (struct tile *)s;
+    t->given++;
     if (queue(t, IN, t->in_now, s->used)) snprintf(s->end, sizeof s->end, "the decoder takes no more data: %s", strerror(errno));
     t->inside++;
 }
@@ -531,7 +543,8 @@ static bool message(void)                        /* false: there is none */
         t->rest = malloc(PACKET_MAX + READ);
         if (!t->rest) die("no memory left");
         t->refused = t->slow = false;
-        t->pictures = 0;
+        t->pictures = t->given = t->done = 0;
+        t->room = INSIDE;
         t->skips = 0;
         t->last = now;
         t->retry = 0;

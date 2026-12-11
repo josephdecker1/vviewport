@@ -27,6 +27,7 @@ install -d -o vviewport -g vviewport -m 0700 /var/lib/vviewport
 install -d -m 0755 /opt/vviewport /etc/vviewport
 rm -rf /opt/vviewport/vviewport /opt/vviewport/deploy /opt/vviewport/player
 cp -r "$HERE/vviewport" "$HERE/deploy" /opt/vviewport/
+python3 -m compileall -q /opt/vviewport/vviewport  # the service user cannot write there
 if [ "$SCREEN" = kms ]; then
   install -d -m 0755 /opt/vviewport/player
   gcc -O2 -o /opt/vviewport/player/vvplay "$HERE/player/vvplay.c"

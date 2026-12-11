@@ -91,9 +91,10 @@ There are three ways to show them (`[display] backend`):
   The 8 % are an estimate from an emulated Pi Zero with a model of its caches, and with stand-ins for the chips.
   The real drivers of the display, the decoder and the Wi-Fi come on top. Nobody has measured them yet. Nine streams of 640x360
   played on the emulated Pi Zero. With the test server on the same processor they took about 31 %.
-- A decoder that is slower than the cameras makes no old pictures with `kms`. When a tile is a second behind, it leaves out what
-  waits and goes on with the next key picture. UniFi cameras send one every 2 to 4 seconds. The journal then says "stays live only
-  with gaps". A lower `decode_budget` helps.
+- When the decoder is slower than the cameras, a tile with `kms` does not fall behind more and more. A second behind, it leaves out
+  what waits and goes on with the next key picture. UniFi cameras send one every 2 to 4 seconds, so the picture can stand still that
+  long. The journal then says "stays live only with gaps". A lower `decode_budget` helps. This is tested with a stand-in for the
+  decoder, not with the real one.
 - The other numbers are estimates. The test plan has you check them.
 
 With the `mpv` backend on a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
@@ -161,7 +162,7 @@ Run these in order and stop at the first step that fails. Send me the output it 
    adoption, and show the same live view.
 8. **Pi 3 load.** Open a 4-tile and a 9-tile live view. Run `vcgencmd measure_temp` and `top`.
    Tell me if video stutters or freezes, and the layout and camera models. Hold a clock in front of a camera: the screen should
-   be less than 2 seconds behind. Look in the journal for "stays live only with gaps".
+   be less than 2 seconds behind. It can be 6 when the journal says "stays live only with gaps".
 9. **Remove.** In Protect, remove the device. Then
    `sudo systemctl stop vviewport && sudo -u vviewport vviewport reset && sudo systemctl start vviewport`.
    It should show as ready to adopt again.
