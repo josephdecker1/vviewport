@@ -83,7 +83,7 @@ class Server:
     """Serves /yard, /gate, the cameras of COLORS, and /cam0 to /cam8 for the window and the Pi. Each one has video and sound.
 
     Each cam has a width of its own (320, 352, 384 ...), so that a picture shows from which camera it comes.
-    /clock sends 30 pictures a second. Each is grey, and the grey says when it was made, see age() in pi_app.py.
+    /clock sends 30 pictures a second. Each is grey, and the grey says when it was made, see ages() in pi_app.py.
     """
 
     def __init__(self):

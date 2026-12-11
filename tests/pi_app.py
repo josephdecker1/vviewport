@@ -12,7 +12,7 @@ refused   The display has no room for all tiles. The ones without room must be b
           display about a refused tile at each refresh.
 silent    A camera stops sending, and the connection stays open. Its tile must turn black after a while, and the others play on.
 slow      The decoder is slower than the cameras. The tiles must leave pictures out, so that they stay live, and say so once in the
-          log. Also when the time stamps of a camera run twice as fast as the clock.
+          log. Also when the time stamps of a camera run three times as fast as the clock.
 views     Protect changes the live view many times, also while tiles still start. The screen must show exactly the last view, and
           nothing may stay behind.
 """
@@ -224,20 +224,17 @@ class Agent:
         check(self.dark(), f"tiles that wait for their next try: {sorted(self.dark())}")
         await self.shows(9)
 
-    async def through(self, copy) -> list:
-        """From now on `copy` passes on what the second camera sends. The list gets functions that close a connection to the app.
+    async def through(self, copy) -> None:
+        """From now on `copy` passes on what the second camera sends.
 
         This has its own thread: it takes time to read the screen, and the data must not wait for that.
         """
-        lines = []
-
         async def back(reader, writer):
             while data := await reader.read(1 << 16):
                 writer.write(data)
 
         async def camera(reader, writer):
             far = await asyncio.open_connection(host, int(port))
-            lines.append(lambda: loop.call_soon_threadsafe(writer.close))
             with contextlib.suppress(ConnectionError, asyncio.IncompleteReadError):  # somebody hangs up
                 await asyncio.gather(back(reader, far[1]), copy(far[0], writer))
         host, port = url.removeprefix("rtsp://").split(":")
@@ -249,7 +246,6 @@ class Agent:
             address = await self.resolve(cam, channel)
             return address.replace(f":{port}", f":{relay.sockets[0].getsockname()[1]}") if cam == "cam1" else address
         self.wall.resolver = resolve
-        return lines
 
     async def silent(self) -> None:
         flow = threading.Event()
@@ -293,7 +289,7 @@ class Agent:
         await self.through(copy)
         self.clocks = True
         INSIDE.write_text("300")
-        for speed, wait, limit in (1, 14, 5), (2, 24, 9):
+        for speed, wait, limit in (1, 14, 5), (3, 24, 9):
             await self.wall.apply(view(2))
             for _ in range(20):
                 await asyncio.sleep(0.5)

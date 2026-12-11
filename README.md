@@ -93,8 +93,8 @@ There are three ways to show them (`[display] backend`):
   played on the emulated Pi Zero. With the test server on the same processor they took about 31 %.
 - When the decoder is slower than the cameras, a tile with `kms` does not fall behind more and more. A second behind, it leaves out
   what waits and goes on with the next key picture. UniFi cameras send one every 2 to 4 seconds, so the picture can stand still that
-  long. The journal then says "stays live only with gaps". A lower `decode_budget` helps. This is tested with a stand-in for the
-  decoder, not with the real one.
+  long. The journal then says "stays live only with gaps". A lower `decode_budget` helps. The same line can come after the
+  network stood still for some seconds. This is tested with a stand-in for the decoder, not with the real one.
 - The other numbers are estimates. The test plan has you check them.
 
 With the `mpv` backend on a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
