@@ -1,6 +1,6 @@
 """Runs the screen of the Pi (piscreen.py and vvplay) against a local RTSP server, on the kernel's virtual display.
 
-Usage: pi_app.py <wall|colors|refused|silent|slow|views> <rtsp url> [picture.ppm]. It prints PASSED and exits with 0, or prints what went wrong.
+Usage: pi_app.py <wall|colors|refused|silent|slow|stalls|views> <rtsp url> [picture.ppm]. It prints PASSED and exits with 0, or prints what went wrong.
 It needs root, vkms, and a V4L2 decoder for H.264 with the multi-planar interface. tests/README.md says how to get them without a Pi.
 It reads back the picture that the display made and looks at the pixels.
 
@@ -13,6 +13,8 @@ refused   The display has no room for all tiles. The ones without room must be b
 silent    A camera stops sending, and the connection stays open. Its tile must turn black after a while, and the others play on.
 slow      The decoder is slower than the cameras. The tiles must leave pictures out, so that they stay live, and say so once in the
           log. Also when the time stamps of a camera run three times as fast as the clock.
+stalls    The network stands still for a quarter second now and then, as Wi-Fi does. The video must keep its pace. And a camera
+          whose clock runs at a third of the speed must play too, without a line about gaps.
 views     Protect changes the live view many times, also while tiles still start. The screen must show exactly the last view, and
           nothing may stay behind.
 """
@@ -94,6 +96,25 @@ def snow(pic, t, cam: int) -> list[bytes]:
 
 def files(pid: int) -> list[str]:
     return sorted(os.readlink(f"/proc/{pid}/fd/{f}") for f in os.listdir(f"/proc/{pid}/fd"))
+
+
+async def passing(reader, writer, how: dict) -> None:
+    """Passes on what a camera sends. how["speed"]: factor for the time stamps of its video. how["pause"]: stand still for
+    0.25 s each 1.5 s, as Wi-Fi does, and then pass on all that came in the meantime."""
+    pause_at = time.monotonic() + 1
+    while not writer.is_closing() and (head := await reader.read(1)):
+        if head == b"$":  # a packet. Channel 0 is the video, and bytes 4 to 7 are the time stamp
+            head += await reader.readexactly(3)
+            data = bytearray(await reader.readexactly(int.from_bytes(head[2:], "big")))
+            if head[1] == 0:
+                data[4:8] = (int(int.from_bytes(data[4:8], "big") * how["speed"]) & 0xFFFFFFFF).to_bytes(4, "big")
+        else:
+            head += await reader.readuntil(b"\r\n\r\n")
+            data = await reader.readexactly(int((re.search(rb"(?i)content-length: *(\d+)", head) or [0, 0])[1]))
+        if how.get("pause") and time.monotonic() > pause_at:
+            await asyncio.sleep(0.25)
+            pause_at = time.monotonic() + 1.5
+        writer.write(head + data)
 
 
 def view(layout: int) -> dict:
@@ -274,22 +295,46 @@ class Agent:
         grey = [pic.rgb(t.x + t.w / 2, t.y + t.h / 2)[1] for t in tiles(2, self.display.width, self.display.height, cfg.display.gap)]
         return [(int(time.time() * 2) - round((g - 20) / 3)) % 64 / 2 for g in grey]
 
+    async def pace(self, seconds: float) -> list[tuple[float, float]]:
+        """For each tile that plays: new pictures a second, and the longest time without one."""
+        last, count, longest, end = {}, {}, {}, time.monotonic() + seconds
+        while (now := time.monotonic()) < end:
+            for layer in self.display.layers():
+                if layer["CRTC_H"] > 60 and layer["FB_ID"]:  # a video, not a name
+                    key = layer["CRTC_X"], layer["CRTC_Y"]
+                    if key in last and layer["FB_ID"] != last[key][0]:
+                        count[key] = count.get(key, 0) + 1
+                        longest[key] = max(longest.get(key, 0), now - last[key][1])
+                    if key not in last or layer["FB_ID"] != last[key][0]:
+                        last[key] = layer["FB_ID"], now
+            await asyncio.sleep(0.004)
+        return [(round(count.get(k, 0) / seconds, 1), round(longest.get(k, seconds), 2)) for k in sorted(last)]
+
+    async def stalls(self) -> None:
+        how = {"speed": 1, "pause": True}
+        await self.through(lambda reader, writer: passing(reader, writer, how))
+        await self.wall.apply(view(2))
+        await self.shows(2)
+        await asyncio.sleep(2)
+        pace = await self.pace(9)
+        check(len(pace) == 2 and max(gap for _, gap in pace) < 0.2, f"the network stands still 0.25 s each 1.5 s: {pace} (pictures/s, longest gap)")
+        check(not warnings, f"nothing to say: {warnings}")
+        await self.wall.clear()
+        how.update(speed=1 / 3, pause=False)
+        await self.wall.apply(view(2))
+        await self.shows(2)
+        await asyncio.sleep(2)
+        pace = await self.pace(6)
+        check(len(pace) == 2 and min(rate for rate, _ in pace) > 10, f"a camera that counts at a third of the speed: {pace}")
+        check(not warnings, f"nothing to say: {warnings}")
+
     async def slow(self) -> None:
-        async def copy(reader, writer):
-            while not writer.is_closing() and (head := await reader.read(1)):
-                if head == b"$":  # a packet. Channel 0 is the video, and bytes 4 to 7 are the time stamp
-                    head += await reader.readexactly(3)
-                    data = bytearray(await reader.readexactly(int.from_bytes(head[2:], "big")))
-                    if head[1] == 0:
-                        data[4:8] = (int.from_bytes(data[4:8], "big") * speed & 0xFFFFFFFF).to_bytes(4, "big")
-                else:
-                    head += await reader.readuntil(b"\r\n\r\n")
-                    data = await reader.readexactly(int((re.search(rb"(?i)content-length: *(\d+)", head) or [0, 0])[1]))
-                writer.write(head + data)
-        await self.through(copy)
+        how = {"speed": 1}
+        await self.through(lambda reader, writer: passing(reader, writer, how))
         self.clocks = True
         INSIDE.write_text("300")
         for speed, wait, limit in (1, 14, 5), (3, 24, 9):
+            how["speed"] = speed
             await self.wall.apply(view(2))
             for _ in range(20):
                 await asyncio.sleep(0.5)

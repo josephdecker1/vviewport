@@ -3,9 +3,13 @@
  * One thread does everything. The decoder chip writes each picture into memory that the display chip reads, so no
  * picture is ever copied. Every tile has two layers of the display: its video, and its name above it.
  *
- * The program wakes up once for each refresh of the screen. Then it reads all cameras, gives the data to the decoder,
- * and puts the newest picture of every tile on the screen in one step. It does not wake up for each network packet:
- * on a small board the waking up costs more than the work.
+ * The program wakes up once for each refresh of the screen. Then it reads all cameras, gives the decoder the pictures
+ * whose time has come, and puts the newest picture of every tile on the screen in one step. It does not wake up for each
+ * network packet: on a small board the waking up costs more than the work.
+ *
+ * Each picture waits until HOLD seconds after the camera made it. Wi-Fi stands still now and then, and then brings several
+ * pictures at once. On a Pi Zero W that was 0.1 to 0.24 seconds, several times in 10 seconds (2026-12-11). Without the wait
+ * every tile stops for that long and then jumps.
  *
  * piscreen.py starts it, with one end of a Unix socket as standard input. Each message is one line, and may have data
  * after the line:
@@ -47,6 +51,10 @@
 #define READ (16 << 10)                          /* as much at a time as the first cache of the processor holds */
 #define RETRY 10                                 /* seconds until the display gets a tile again that it refused */
 #define LATE 1.0                                 /* seconds that a tile may be behind its camera */
+#define HOLD 0.3                                 /* seconds that each picture waits after the camera made it */
+#define HELD 128                                 /* pictures that may wait, for each camera */
+#define RISE 0.001                               /* seconds a second: more than two clocks drift apart */
+#define PICTURE_MAX (768 << 10)                  /* the largest buffer that the decoder has */
 #define TICK 16                                  /* milliseconds */
 #define P(x) ((uintptr_t)(x))
 #define IN V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE     /* V4L2 calls the input of the decoder "output" */
@@ -80,10 +88,15 @@ struct tile {
     bool placed, refused;
     unsigned pictures;
     double last, retry;
-    double since;                                /* no data waited at this time, */
-    uint32_t since_time;                         /* and this was the time stamp of the last picture then */
-    double skips;                                /* since when the tile leaves old pictures out. 0: it does not */
+    uint8_t *making;                             /* the picture that comes in now */
+    struct held { uint8_t *data; int len; double when; } held[HELD];   /* pictures that wait for their time */
+    int first, waiting;
+    bool timed;                                  /* the camera's clock is known: */
+    uint32_t ref;                                /* at this time stamp of the camera */
+    double offset, offset_at;                    /* the clock of this program showed this, less the delay of the network */
+    double credit;                               /* seconds that this program stood still, so the decoder was not too slow */
     bool slow;
+    bool reorders;                               /* its camera sent B pictures, so its parameter sets stay as they are */
 };
 
 static struct tile tiles[TILES];
@@ -286,10 +299,34 @@ static bool inputs_on(struct tile *t)
     return !call(t->dev, VIDIOC_STREAMON, &(int){ IN });
 }
 
-static bool take_buffer(struct stream *s)
+static bool take_buffer(struct stream *s)        /* for the picture that comes in */
 {
     struct tile *t = (struct tile *)s;
-    if (t->skips) return false;
+    if (t->waiting == HELD) return false;
+    s->out = t->making;
+    s->size = PICTURE_MAX;
+    s->used = 0;
+    return true;
+}
+
+static void give_picture(struct stream *s)       /* it waits for its time, see release() */
+{
+    struct tile *t = (struct tile *)s;
+    double rel = (int32_t)(s->time - t->ref) / 90e3;
+    if (!t->timed) { t->timed = true; t->ref = s->time; t->offset = t->offset_at = now; rel = 0; }
+    if (rel > 3600 || rel < -3600) { t->offset += rel; t->ref = s->time; rel = 0; }   /* the count would run over */
+    t->offset += (now - t->offset_at) * RISE;
+    t->offset_at = now;
+    if (now - rel < t->offset || now - rel > t->offset + 10) t->offset = now - rel;   /* the fastest network so far, or the camera's clock jumped */
+    struct held *h = &t->held[(t->first + t->waiting) % HELD];
+    if (!(h->data = malloc(s->used))) { snprintf(s->end, sizeof s->end, "no memory left"); return; }
+    memcpy(h->data, s->out, h->len = s->used);
+    h->when = t->offset + rel + HOLD > now ? t->offset + rel + HOLD : now;   /* a camera that counts too slowly does not make it older */
+    t->waiting++;
+}
+
+static bool decoder_takes(struct tile *t)        /* a free buffer of the decoder in in_now. false: none now, or end is set */
+{
     if (t->given - t->done >= t->room) {         /* more would only get old inside the decoder, where nobody sees it */
         if (now - t->last < LATE) return false;
         t->room++;                               /* nothing comes out: this decoder needs more before it starts */
@@ -297,7 +334,7 @@ static bool take_buffer(struct stream *s)
     if (t->dev < 0) {
         t->dev = open(decoder, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (t->dev < 0 || !inputs_on(t) || !outputs_on(t)) {
-            snprintf(s->end, sizeof s->end, "the decoder does not start for %dx%d: %s (is gpu_mem too small?)", s->sps.w, s->sps.h, strerror(errno));
+            snprintf(t->s.end, sizeof t->s.end, "the decoder does not start for %dx%d: %s (is gpu_mem too small?)", t->s.sps.w, t->s.sps.h, strerror(errno));
             return false;
         }
     }
@@ -305,18 +342,35 @@ static bool take_buffer(struct stream *s)
     if (!t->in_free) return false;
     t->in_now = __builtin_ctz(t->in_free);
     t->in_free &= t->in_free - 1;
-    s->out = t->in[t->in_now];
-    s->size = t->in_size;
-    s->used = 0;
     return true;
 }
 
-static void give_picture(struct stream *s)
+/* The decoder gets each picture when its time has come. So the pictures keep the pace of the camera, also when the network
+ * stood still for a moment and then brought several at once. */
+static void release(struct tile *t)
 {
-    struct tile *t = (struct tile *)s;
-    t->given++;
-    if (queue(t, IN, t->in_now, s->used)) snprintf(s->end, sizeof s->end, "the decoder takes no more data: %s", strerror(errno));
-    t->inside++;
+    while (t->waiting && t->held[t->first].when <= now && !t->s.end[0] && decoder_takes(t)) {
+        struct held *h = &t->held[t->first];
+        if (h->len <= (int)t->in_size) {
+            memcpy(t->in[t->in_now], h->data, h->len);
+            t->given++;
+            if (queue(t, IN, t->in_now, h->len)) snprintf(t->s.end, sizeof t->s.end, "the decoder takes no more data: %s", strerror(errno));
+            t->inside++;
+        } else
+            t->in_free |= 1u << t->in_now;       /* larger than the decoder takes */
+        free(h->data);
+        t->first = (t->first + 1) % HELD;
+        t->waiting--;
+    }
+}
+
+static void forget(struct tile *t)               /* all pictures that wait, and the one that comes in */
+{
+    for (; t->waiting; t->waiting--, t->first = (t->first + 1) % HELD) free(t->held[t->first].data);
+    t->s.out = NULL;
+    t->s.used = 0;
+    t->s.too_large = false;
+    skip(&t->s);
 }
 
 static void take_pictures(struct tile *t)
@@ -355,8 +409,10 @@ static void stop(struct tile *t)
     t->in_free = t->inside = t->have = 0;
     if (t->dev >= 0) close(t->dev);
     close(t->sock);
+    forget(t);
     free(t->rest);
-    t->rest = NULL;
+    free(t->making);
+    t->rest = t->making = NULL;
     t->dev = t->sock = -1;
 }
 
@@ -366,29 +422,23 @@ static void end(struct tile *t, const char *why)
     tell("ended %d %d %s", t->id, t->play, why);
 }
 
-/* Old pictures must not look like live video. When the decoder is slower than the camera, its data waits and gets older
- * and older. Then the tile leaves out all that comes in the next half second, and goes on with the next key picture.
- * The time stamps say how far it is behind. Some cameras count wrong, so 10 seconds without a break are enough too. */
-static void stay_live(struct tile *t, bool empty)
+/* Old pictures must not look like live video. When the decoder is slower than the camera, the pictures wait longer and
+ * longer for it. When the oldest one is a second late, the tile leaves out all that wait and goes on with the next key
+ * picture. Before the first picture came out, the decoder only fills up. */
+static void stay_live(struct tile *t)
 {
-    double late = now - t->since - (int32_t)(t->s.time - t->since_time) / 90e3;
-    if (t->skips ? empty && now - t->skips > LATE / 2 : empty || !t->pictures) {
-        t->skips = 0;
-        t->since = now;
-        t->since_time = t->s.time;
-    } else if (!t->skips && !t->s.out && (late > LATE || now - t->since > 10 * LATE)) {
-        skip(&t->s);
-        t->skips = now;
-        if (!t->slow) tell("slow %d %d", t->id, t->play);
-        t->slow = true;
-    }
+    if (!t->waiting || t->held[t->first].when > now) { t->credit = 0; return; }   /* nothing is late, a pause is over too */
+    if (!t->pictures || now - t->held[t->first].when - t->credit <= LATE) return;
+    forget(t);
+    if (!t->slow) tell("slow %d %d", t->id, t->play);
+    t->slow = true;
 }
 
 static void read_camera(struct tile *t)
 {
     static uint8_t buf[PACKET_MAX + READ];       /* for all tiles, so that it stays in the cache */
-    bool more = true, empty = false;
-    while (more && !t->s.end[0] && !(t->s.key && !t->s.out && !take_buffer(&t->s))) {   /* no free buffer: the data waits in the network */
+    bool more = true;
+    while (more && !t->s.end[0] && !(t->s.key && !t->s.out && !take_buffer(&t->s))) {   /* none free: the data waits in the network */
         int room = sizeof buf - t->have < READ ? sizeof buf - t->have : READ, got = 0;
         memcpy(buf, t->rest, t->have);
         if (room && (got = read(t->sock, buf + t->have, room)) <= 0) {
@@ -398,14 +448,11 @@ static void read_camera(struct tile *t)
             }
             got = 0;
         }
-        if (got < room) empty = true;
         more = got == READ;
         got += t->have;
         int used = feed(&t->s, buf, got);
         memcpy(t->rest, buf + used, t->have = got - used);
     }
-    if (t->have && t->s.key && !t->s.out) empty = false;     /* the rest waits for a free buffer */
-    stay_live(t, empty);
 }
 
 static void refuse(struct tile *t, const char *why)
@@ -541,14 +588,16 @@ static bool message(void)                        /* false: there is none */
         t->sock = sock;
         fcntl(sock, F_SETFL, O_NONBLOCK);
         t->rest = malloc(PACKET_MAX + READ);
-        if (!t->rest) die("no memory left");
+        t->making = malloc(PICTURE_MAX);         /* the system gives memory only for the part that is used */
+        if (!t->rest || !t->making) die("no memory left");
         t->refused = t->slow = false;
         t->pictures = t->given = t->done = 0;
         t->room = INSIDE;
-        t->skips = 0;
+        t->timed = false;
+        t->credit = 0;
         t->last = now;
         t->retry = 0;
-        start(&t->s, channel, data, len);
+        start(&t->s, channel, data, len, !t->reorders);
         return true;
     }
     if (sock >= 0) close(sock);
@@ -560,7 +609,7 @@ static bool message(void)                        /* false: there is none */
         if (t) label(t, x, y, w, h, (uint8_t *)data, len);
     } else if (sscanf(text, "close %d", &id) == 1) {
         struct tile *t = find(id, false);
-        if (t) { stop(t); if (t->label_fb) label(t, 0, 0, 0, 0, NULL, 0); t->used = false; }
+        if (t) { stop(t); if (t->label_fb) label(t, 0, 0, 0, 0, NULL, 0); t->used = t->reorders = false; }
     }
     return true;
 }
@@ -720,9 +769,12 @@ int main(int argc, char **argv)
         playing = false;
         for (struct tile *t = tiles; t < tiles + TILES; t++) {
             if (t->sock < 0) continue;
-            if (pause > LATE / 4) t->since += pause;         /* this program stood still, so the decoder is not too slow */
+            if (pause > LATE / 4) t->credit += pause;        /* this program stood still, so the decoder is not too slow */
             take_pictures(t);
             read_camera(t);
+            release(t);
+            stay_live(t);
+            t->reorders |= t->s.b_pictures;
             if (t->sock >= 0 && t->s.end[0]) end(t, t->s.end);
             char why[80];
             if (t->sock >= 0 && now - t->last > stall) {

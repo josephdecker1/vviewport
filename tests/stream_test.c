@@ -4,6 +4,7 @@
  *     The file has the parameter sets and then everything that the connection brings. It comes in steps of so many bytes.
  *     After each picture no buffer is free for <pause> steps. Prints the pictures and what the stream knows at the end.
  *     With -<pause> the stream then leaves out everything until the next key picture.
+ * stream_test ... keep      as above, and the parameter sets stay as they are (the camera sent B pictures)
  * stream_test <file> <channel> <bytes of parameter sets> fuzz <rounds>
  *     Damages the data in many ways. It must not crash, and the sanitizers must not find anything.
  */
@@ -11,7 +12,7 @@
 #include <assert.h>
 
 static int room = 1 << 16, busy, pause_for, pictures;
-static bool quiet, late;
+static bool quiet, late, keep;
 
 static bool take_buffer(struct stream *s)
 {
@@ -44,7 +45,7 @@ static void run(const uint8_t *sets, int sets_len, const uint8_t *d, int len, in
     struct stream s;
     uint8_t *buf = malloc(PACKET_MAX + (16 << 10));
     int have = 0, at = 0;
-    start(&s, channel, sets, sets_len);
+    start(&s, channel, sets, sets_len, !keep);
     while (!s.end[0]) {
         int n = step ? step : 1 + (int)any(3000);
         if (n > len - at) n = len - at;
@@ -70,11 +71,12 @@ static void run(const uint8_t *sets, int sets_len, const uint8_t *d, int len, in
 
 int main(int argc, char **argv)
 {
-    assert(argc == 6);
+    assert(argc == 6 || argc == 7);
     static uint8_t file[8 << 20];
     FILE *f = fopen(argv[1], "rb");
     int len = fread(file, 1, sizeof file, f), channel = atoi(argv[2]), sets = atoi(argv[3]);
     fclose(f);
+    keep = argc > 6 && !strcmp(argv[6], "keep");
     if (strcmp(argv[4], "fuzz")) {
         pause_for = abs(atoi(argv[5]));
         late = argv[5][0] == '-';
@@ -102,6 +104,7 @@ int main(int argc, char **argv)
         room = any(2) ? 1 << 16 : 1 + any(3000);
         pause_for = any(3);
         late = any(2);
+        keep = any(2);
         busy = 0;
         run(bad, first, bad + first, n - first, channel, 0);
     }

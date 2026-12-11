@@ -38,8 +38,9 @@ def play(program, tmp_path):
 
 
 def sps(w, h, *, profile=77, crop_right=0, crop_bottom=0, fields=False, order=0, scaling=False, colors=None, full=False, shape=0,
-        offset=-3):
-    """A sequence parameter set. w and h are whole blocks of 16, the crop is in pixels. colors: the number of the matrix."""
+        offset=-3, in_order=False, reorder=0):
+    """A sequence parameter set. w and h are whole blocks of 16, the crop is in pixels. colors: the number of the matrix.
+    in_order: with the bitstream restriction (H.264 E.1.1) that says how many pictures may come out of order (reorder)."""
     b = ""
 
     def bits(value, n):
@@ -72,7 +73,7 @@ def sps(w, h, *, profile=77, crop_right=0, crop_bottom=0, fields=False, order=0,
     bits(1, 1), bits(bool(crop_right or crop_bottom), 1)
     if crop_right or crop_bottom:
         ue(0), ue(crop_right // 2), ue(0), ue(crop_bottom // 2 // (1 + fields))
-    vui = colors is not None or full or shape
+    vui = colors is not None or full or shape or in_order
     bits(bool(vui), 1)
     if vui:
         bits(bool(shape), 1)
@@ -80,10 +81,15 @@ def sps(w, h, *, profile=77, crop_right=0, crop_bottom=0, fields=False, order=0,
             bits(shape, 8)
         if shape == 255:
             bits(4, 16), bits(3, 16)
-        bits(0, 1), bits(1, 1), bits(5, 3), bits(full, 1), bits(colors is not None, 1)
+        signal = colors is not None or full or bool(shape)
+        bits(0, 1), bits(signal, 1)
+        if signal:
+            bits(5, 3), bits(full, 1), bits(colors is not None, 1)
         if colors is not None:
             bits(1, 8), bits(1, 8), bits(colors, 8)
-        bits(0, 6)
+        bits(0, 5), bits(in_order, 1)  # chroma location, timing, two HRDs, picture structure
+        if in_order:
+            bits(1, 1), ue(2), ue(1), ue(16), ue(16), ue(reorder), ue(1)
     b += "1" + "0" * (-len(b) - 1 & 7)
     out, zeros = bytearray(), 0
     for byte in int(b, 2).to_bytes(len(b) // 8, "big"):
@@ -120,11 +126,17 @@ class Camera:
         return self.packet(b"\x78" + b"".join(struct.pack(">H", len(u)) + u for u in units), last)
 
 
-def unit(kind, size, seed=0):
-    return bytes([0x60 | kind]) + random.Random(seed * 100 + kind).randbytes(size - 1)
+SLICE = {"P": 0x98, "I": 0x88, "B": 0x9C}  # the first slice of the picture, then its type: ue 5, 7 or 6
+
+
+def unit(kind, size, seed=0, slice=None):
+    """A unit with random data. A slice starts with the right head, so that it is not taken for a B picture."""
+    head = bytes([SLICE[slice or ("I" if kind == 5 else "P")]]) if kind in (1, 5) else b""
+    return bytes([0x60 | kind]) + head + random.Random(seed * 100 + kind).randbytes(size - 1 - len(head))
 
 
 SPS = sps(1280, 720)
+SAID = sps(1280, 720, in_order=True)  # as vvplay gives it to the decoder
 KEY, P1, P2 = unit(5, 2500), unit(1, 700, 1), unit(1, 90, 2)
 
 
@@ -139,7 +151,7 @@ def usual(cam=None):
     return out
 
 
-PICTURES = [START + SPS + START + PPS + START + KEY, START + P1, START + P2]
+PICTURES = [START + SAID + START + PPS + START + KEY, START + P1, START + P2]
 
 
 @pytest.mark.parametrize("step", [1, 3, 7, 1000, 100000])
@@ -172,7 +184,7 @@ def test_nothing_before_the_first_whole_picture(play):
     cam.next()
     parts += [cam.packet(P2, last=True)]
     pictures, _ = play(OK + b"".join(parts), sets=START + SPS + START + PPS)
-    assert pictures == [START + SPS + START + PPS + START + KEY, START + P2]
+    assert pictures == [START + SAID + START + PPS + START + KEY, START + P2]
 
 
 def test_without_the_mark_at_the_end_of_a_picture(play):
@@ -242,6 +254,55 @@ def test_a_new_size_ends_the_stream(play):
     parts.append(cam.together(sps(640, 368, crop_bottom=8, colors=1), PPS, KEY, last=True))  # the same colors as before
     pictures, end = play(OK + b"".join(parts))
     assert len(pictures) == 4 and end["end"] == "the camera changed its picture to 640x360"
+
+
+IN_ORDER = [sps(640, 368, crop_bottom=8), sps(640, 368, crop_bottom=8, colors=1), sps(960, 720, colors=1, full=True, shape=255),
+            sps(1920, 1088, crop_bottom=8, fields=True, profile=100, scaling=True), sps(720, 576, order=1, offset=-2 ** 29)]
+
+
+@pytest.mark.parametrize("n", range(len(IN_ORDER)))
+def test_the_sets_say_that_the_pictures_stay_in_order(play, n):
+    """Without that, the decoder of the Pi holds back up to 16 pictures before the first comes out, and again after each key
+    picture. In the connection and in the description of the stream. The rest of the set stays as it was."""
+    data = IN_ORDER[n]
+    said = sps(*{0: (640, 368), 1: (640, 368), 2: (960, 720), 3: (1920, 1088), 4: (720, 576)}[n], **[
+        dict(crop_bottom=8), dict(crop_bottom=8, colors=1), dict(colors=1, full=True, shape=255),
+        dict(crop_bottom=8, fields=True, profile=100, scaling=True), dict(order=1, offset=-2 ** 29)][n], in_order=True)
+    assert said != data
+    pictures, end = play(OK + Camera().together(data, PPS, KEY, last=True))
+    assert pictures == [START + said + START + PPS + START + KEY] and end["end"] == ""
+    pictures, _ = play(OK + b"".join(Camera().pieces(KEY)), sets=START + data + START + PPS)
+    assert pictures == [START + said + START + PPS + START + KEY]
+
+
+def test_a_set_that_says_it_already_stays_as_it_is(play):
+    """Also its B pictures: the camera said how many may come out of order."""
+    for data in (sps(640, 368, in_order=True), sps(640, 368, in_order=True, reorder=2, colors=1)):
+        cam = Camera()
+        parts = [cam.together(data, PPS, KEY)]
+        cam.next()
+        parts.append(cam.packet(unit(1, 300, 1, slice="B"), last=True))
+        pictures, end = play(OK + b"".join(parts))
+        assert pictures == [START + data + START + PPS + START + KEY, START + unit(1, 300, 1, slice="B")] and end["end"] == ""
+
+
+def test_b_pictures_end_the_stream_and_the_next_one_keeps_the_sets(play, program, tmp_path):
+    """A camera with B pictures changes their order, so the set must not say otherwise. vvplay then starts the tile again with
+    keep, and the sets stay as the camera sent them."""
+    cam = Camera()
+    parts = [cam.together(SPS, PPS), *cam.pieces(KEY)]
+    cam.next()
+    parts += cam.pieces(unit(1, 700, 1, slice="B"))
+    cam.next()
+    parts.append(cam.packet(P2, last=True))
+    pictures, end = play(OK + b"".join(parts))
+    assert pictures == [PICTURES[0]] and end["end"] == "the camera sends B pictures, so its stream starts again as it is"
+    (tmp_path / "data").write_bytes(OK + b"".join(parts))
+    got = subprocess.run([program, tmp_path / "data", "0", "0", "1000", "0", "keep"], capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stderr[-3000:]
+    lines = [line.partition(" ") for line in got.stdout.splitlines()]
+    assert [bytes.fromhex(v) for k, _, v in lines if k == "picture"] == [
+        START + SPS + START + PPS + START + KEY, START + unit(1, 700, 1, slice="B"), START + P2]
 
 
 @pytest.mark.parametrize("data,why", [

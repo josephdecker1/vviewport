@@ -80,17 +80,26 @@ There are three ways to show them (`[display] backend`):
 - With `kms` the display chip has limits too: nine tiles, and about 6,100 pixels in one line of all source pictures together
   (from the source of the Linux driver, not tried on a Pi). That is nine streams of 640 pixels. vviewport takes smaller streams
   when they do not fit, then leaves tiles blank. So a higher `decode_budget` does not give you more than nine.
-- Memory with `kms`: 23 MB for the Python process and 0.4 MB for `vvplay`, measured on an emulated Pi Zero without the part that
-  talks to Protect. That part takes about 4 MB more (measured on 64-bit Linux). The pictures come on top, in memory that the
-  chips share: about 8 MB for each camera of 1280x720, 3 MB for 640x360. `mpv` and X took 422 MB for five tiles.
+- Memory with `kms`, measured on a real Pi Zero W with three cameras: 27.6 MB for the Python process and 0.6 MB for `vvplay`.
+  The pictures come on top, in memory that the chips share: 22.2 MB for one camera of 960x720 and two of 640x360. The decoder
+  firmware asks for 10 pictures of each stream. `mpv` and X took 422 MB for five tiles.
 - A view of one camera with sound starts one more process. It takes 42 to 50 MB while the sound plays (64-bit Linux).
 - The video chip keeps 128 MB for itself (`gpu_mem=128`). The default is 64 MB on a Pi Zero and 76 MB on a Pi 3, and several
   streams at once need more than one stream does. Nobody has measured the smallest value that works. If you try it, tell me.
 - Processor time with `kms`: about 8 % of a Pi Zero for four streams of 1280x720 at 30 fps. That is the processor only. Four such
   streams are 1.8 times what the decoder chip is made for, so with the default `decode_budget` vviewport takes smaller streams.
   The 8 % are an estimate from an emulated Pi Zero with a model of its caches, and with stand-ins for the chips.
-  The real drivers of the display, the decoder and the Wi-Fi come on top. Nobody has measured them yet. Nine streams of 640x360
-  played on the emulated Pi Zero. With the test server on the same processor they took about 31 %.
+  On a real Pi Zero W with three cameras (960x720 and 640x360 at 30 fps, 640x360 at 15 fps), `vvplay` took 7 % of the processor
+  and Python 1 %. With the drivers and the Wi-Fi the board was 80 % idle, at 47 °C. Nine streams of 640x360 played on the
+  emulated Pi Zero. With the test server on the same processor they took about 31 %.
+- With `kms`, each picture waits 0.3 seconds after the camera made it, and then goes to the decoder. Wi-Fi stands still now and
+  then: on a Pi Zero W for 0.1 to 0.24 seconds, several times in 10 seconds. The wait keeps the video at its pace through that.
+  The Mac window waits 0.1 seconds for the same reason.
+- Some cameras do not say in their parameter sets how many pictures may come out of order. The decoder of the Pi then holds back
+  as many as the H.264 level allows, up to 16, and gives them out in a burst at each key picture. On a Pi Zero W this made two of
+  three cameras wait 0.27 and 1.05 seconds, and stand still that long every few seconds. `vvplay` adds the line that says none
+  come out of order, as the WebRTC library does (`sps_vui_rewriter.cc`). A camera that then sends B pictures starts again once,
+  with its sets as they are. After the change the decoder took 5 to 10 ms for each camera.
 - When the decoder is slower than the cameras, a tile with `kms` does not fall behind more and more. A second behind, it leaves out
   what waits and goes on with the next key picture. UniFi cameras send one every 2 to 4 seconds, so the picture can stand still that
   long. The journal then says "stays live only with gaps". A lower `decode_budget` helps. The same line can come after the
