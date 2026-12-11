@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the virtual Viewport on Raspberry Pi OS Lite (Trixie or newer) or Debian. Run from the project folder:
+# Installs the virtual Viewport on Raspberry Pi OS Lite or Debian. Run from the project folder:
 #   sudo sh deploy/install.sh        a Raspberry Pi gets the version without a desktop, other computers get X and mpv
 #   sudo sh deploy/install.sh x11    X and mpv, also on a Raspberry Pi
 set -eu
@@ -10,12 +10,9 @@ SCREEN=${1:-x11}
 
 apt-get update
 if [ "$SCREEN" = kms ]; then
-  # base: pictures and rtsp. good: rtsp and the Pi's decoder. bad: H.264 parser. libav: sound and H.265.
-  apt-get install -y --no-install-recommends python3 python3-aiohttp python3-cryptography python3-gi \
-    gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-    gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-alsa libdrm2 console-setup-linux
-  dpkg --compare-versions "$(dpkg-query -W -f '${Version}' gstreamer1.0-plugins-base)" ge 1.24 || {
-    echo "This needs GStreamer 1.24, so Raspberry Pi OS Trixie or newer. Or use: sudo sh deploy/install.sh x11"; exit 1; }
+  # gcc builds player/vvplay.c. console-setup-linux has the letters for the names. GStreamer plays the sound, nothing else.
+  apt-get install -y --no-install-recommends python3 python3-aiohttp python3-cryptography gcc libc6-dev console-setup-linux \
+    python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-alsa
 else
   apt-get install -y --no-install-recommends python3 python3-aiohttp python3-cryptography \
     mpv xserver-xorg xinit x11-xserver-utils
@@ -28,8 +25,12 @@ for g in video render input audio tty; do
 done
 install -d -o vviewport -g vviewport -m 0700 /var/lib/vviewport
 install -d -m 0755 /opt/vviewport /etc/vviewport
-rm -rf /opt/vviewport/vviewport /opt/vviewport/deploy
+rm -rf /opt/vviewport/vviewport /opt/vviewport/deploy /opt/vviewport/player
 cp -r "$HERE/vviewport" "$HERE/deploy" /opt/vviewport/
+if [ "$SCREEN" = kms ]; then
+  install -d -m 0755 /opt/vviewport/player
+  gcc -O2 -o /opt/vviewport/player/vvplay "$HERE/player/vvplay.c"
+fi
 install -m 0755 "$HERE/deploy/vviewport" /usr/local/bin/vviewport
 if [ ! -f /etc/vviewport/config.toml ]; then
   install -m 0644 "$HERE/deploy/config.example.toml" /etc/vviewport/config.toml

@@ -72,8 +72,14 @@ class Screen:
         return self.surface
 
 
+COLORS = {  # range, matrix, curve and primaries, as numbers of GStreamer. UniFi cameras send the first one
+    "full709": "width=960,height=720,colorimetry=1:3:5:1", "bt709": "width=640,height=360,colorimetry=bt709",
+    "bt601": "width=640,height=360,colorimetry=bt601", "full601": "width=640,height=360,colorimetry=1:4:16:4",
+    "nothing720": "width=1280,height=720", "nothing360": "width=640,height=360", "large": "width=1920,height=1080"}
+
+
 class Server:
-    """Serves /yard, /gate and, for the window, /cam0 to /cam8. Each one has video and sound.
+    """Serves /yard, /gate, the cameras of COLORS, and /cam0 to /cam8 for the window and the Pi. Each one has video and sound.
 
     Each cam has a width of its own (320, 352, 384 ...), so that a picture shows from which camera it comes.
     """
@@ -83,10 +89,12 @@ class Server:
         server = GstRtspServer.RTSPServer.new()
         server.set_address("127.0.0.1")
         server.set_service("0")
-        for path in ("yard", "gate", *(f"cam{i}" for i in range(9))):
-            factory, width = GstRtspServer.RTSPMediaFactory.new(), 320 + 32 * int(path[3:] if path[:3] == "cam" else 0)
+        sizes = {"yard": "width=320,height=240", "gate": "width=320,height=240",
+                 **{f"cam{i}": f"width={320 + 32 * i},height=240" for i in range(9)}, **COLORS}
+        for path, size in sizes.items():
+            factory = GstRtspServer.RTSPMediaFactory.new()
             factory.set_launch(
-                f"( videotestsrc is-live=true ! video/x-raw,format=I420,width={width},height=240,framerate=15/1 ! valve name=valve ! "
+                f"( videotestsrc is-live=true ! video/x-raw,format=I420,{size},framerate=15/1 ! valve name=valve ! "
                 f"videoconvert ! {ENC} ! h264parse ! rtph264pay name=pay0 pt=96 config-interval=1 "
                 f"audiotestsrc is-live=true ! audioconvert ! {AAC} ! aacparse ! rtpmp4gpay name=pay1 pt=97 )")
             factory.connect("media-configure", lambda _f, media: self.media.append(media))
@@ -137,7 +145,7 @@ async def play(p, url, name="Yard", audio=False):
 def test_the_first_picture_makes_no_new_types():
     """PyGObject makes a type when it is first used, and breaks it when two threads do that at the same moment.
 
-    Then a tile of the Pi stays black for 10 seconds. It came in one of three starts on a slow processor.
+    Then a tile stays black for 10 seconds. It came in one of three starts on a slow processor.
     """
     code = """
 import gi, vviewport.gstplayer

@@ -1,214 +1,222 @@
-"""The whole screen of a computer without a desktop, such as a Raspberry Pi 3. The counterpart of macwindow.py."""
+"""The whole screen of a Raspberry Pi without a desktop. The counterpart of macwindow.py.
+
+The program vvplay (player/vvplay.c) has the screen and plays the videos. This file tells it what to play, and where.
+It starts the connection to each camera, gives it to vvplay, and has no work with the pictures.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import gzip
+import itertools
 import logging
-import threading
-import time
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+from pathlib import Path
 from typing import Optional
 
+from . import rtsp
 from .app import App
 from .config import Config
-from .gstplayer import Gst, GstPlayer, gi
-from .kms import Display, Framebuffer, Memory, fourcc
 from .layouts import Tile
 
-for name in ("GstVideo", "GstAllocators", "GstApp"):
-    gi.require_version(name, "1.0")
-from gi.repository import GstAllocators, GstVideo  # noqa: E402
-from gi.repository import GstApp  # noqa: E402
-
-GstApp.AppSink  # gives appsink its methods. Here for the reason in gstplayer.py
 LOG = logging.getLogger(__name__)
 
-HARDWARE = "v4l2h264dec"
-RETRY = 10  # seconds. After a refusal the chip gets the tiles one by one, which slows down all of them
-FORMATS = {GstVideo.VideoFormat.I420: "YU12", GstVideo.VideoFormat.NV12: "NV12",
-           GstVideo.VideoFormat.BGRX: "XR24"}
+FONTS = "/usr/share/consolefonts/Lat15-TerminusBold{}.psf.gz"
+CONNECT = 10  # seconds for the start of a stream
+STALL = 15  # seconds without a new picture count as a dead stream, at the start too
+LINE = 6144  # pixels in one line of all pictures together: the line memory of the display chip in a Pi 0 to 3, 48 K words
 
 
-def fit(tile: Tile, w: int, h: int) -> tuple[int, int, int, int]:
-    """The largest place for a w x h picture in the middle of the tile."""
-    scale = min(tile.w / w, tile.h / h)
-    pw, ph = round(w * scale), round(h * scale)
-    return tile.x + (tile.w - pw) // 2, tile.y + (tile.h - ph) // 2, pw, ph
+class Font:
+    """A console font (PSF version 2). It needs no font library."""
+
+    def __init__(self, size: str) -> None:
+        data = gzip.open(FONTS.format(size)).read()
+        magic, _, start, _, count, step, self.height, self.width = struct.unpack("<8I", data[:32])
+        if magic != 0x864AB572:
+            raise ValueError("not a PSF2 font")
+        self.glyphs = [data[start + i * step:start + (i + 1) * step] for i in range(count)]
+        self.index = {}
+        for i, chars in enumerate(data[start + count * step:].split(b"\xff")[:count]):
+            for ch in chars.split(b"\xfe")[0].decode("utf-8", "ignore"):
+                self.index.setdefault(ch, i)
+
+    def draw(self, text: str) -> tuple[int, bytes]:
+        """The width, and one bit for each pixel. Each row starts with a new byte. Half a letter of space on both sides."""
+        step, space = (self.width + 7) // 8, self.width // 2
+        glyphs = [self.glyphs[self.index.get(ch, self.index.get("?", 0))] for ch in text]
+        width, out = self.width * len(text) + 2 * space, b""
+        row = (width + 7) // 8
+        for y in range(self.height):
+            line = 0
+            for g in glyphs:
+                line = line << self.width | int.from_bytes(g[y * step:(y + 1) * step], "big") >> (step * 8 - self.width)
+            out += (line << (row * 8 - width + space)).to_bytes(row, "big")
+        return width, out
 
 
-class Surface:
-    """One tile: a video layer, and text on the paper above it."""
+class PiPlayer:
+    """Plays one tile."""
 
-    def __init__(self, screen: "PiScreen", tile: Tile) -> None:
-        self.screen, self.tile, self.display = screen, tile, screen.display
-        self.plane = self.display.take()
-        self.lock = threading.RLock()  # a GStreamer thread shows pictures, the event loop clears and writes
-        self.name, self.text = "", ("", 0)  # what the tile should say, and what it says with its width in pixels
-        self.pictures: dict = {}  # the decoder uses the same few memory blocks again and again
-        self.turn, self.stream, self.size, self.color = 0, None, (0, 0), {}
-        self.camera = None
-        self.complained, self.retry = False, 0.0
-        if self.plane:
-            self.plane.refused = self._refused
+    streams = itertools.count(1)  # a late message about an old stream must not end the new one
 
-    def attach(self, sink) -> None:
-        """Runs on a GStreamer thread."""
-        self.complained, self.retry = False, 0.0
-        self.camera = sink.get_parent().get_by_name("camera")
-        sink.connect("propose-allocation", self._accept)
-        sink.connect("new-sample", self._frame)
+    def __init__(self, tile: Tile, screen: "PiScreen") -> None:
+        self.tile, self.screen = tile, screen
+        self.name, self.text = "", ""  # what the tile should say, and what it says
+        self.number = 0
+        self.stream: Optional[rtsp.Stream] = None
+        self.sound: Optional[subprocess.Popen] = None
+        self._ended = asyncio.Event()
 
-    @staticmethod
-    def _accept(_sink, query) -> bool:
-        """Any memory layout is fine. Without this answer the decoder copies every picture into the standard layout."""
-        query.add_allocation_meta(GstVideo.video_meta_api_get_type(), None)
-        return True
+    async def open(self) -> None:
+        self.screen.players[self.tile.index] = self
 
-    def _frame(self, sink) -> Gst.FlowReturn:
-        """Runs on a GStreamer thread for every picture."""
-        sample = sink.pull_sample()
-        with self.lock:
-            if sample and self.plane and time.monotonic() >= self.retry:
-                try:
-                    self._show(sample)
-                except Exception as exc:  # noqa: BLE001  (GStreamer would only print it)
-                    self._refused(repr(exc))
-        return Gst.FlowReturn.OK
-
-    def _show(self, sample) -> None:
-        buf = sample.get_buffer()
-        memory, meta = buf.peek_memory(0), GstVideo.buffer_get_video_meta(buf)
-        stream = meta.width, meta.height, buf.pool
-        if stream != self.stream:  # also when a camera starts again with the same size: new memory blocks
-            self.stream, self.size, self.pictures = stream, stream[:2], {}
-            self.color = self._color(sample.get_caps())
-        if GstAllocators.is_dmabuf_memory(memory):
-            key = GstAllocators.dmabuf_memory_get_fd(memory)
-            if key not in self.pictures:
-                self.pictures[key] = self._picture(key, meta)
-            picture = self.pictures[key]
-        else:
-            picture, sample = self._copy(buf, meta), None
-        self.plane.show(picture, self.size, fit(self.tile, *self.size), sample, self.color)
-        if self.text[0] != self.name and self.plane.on_screen:
-            self._write(self.name)  # the display takes the pictures again after a refusal
-
-    def _color(self, caps) -> dict:
-        """How the display chip must read the colors. The chip starts with limited BT.709."""
-        if self.camera:  # see PiScreen.decoder
-            said = self.camera.get_static_pad("sink").get_current_caps().get_structure(0).get_string("colorimetry")
-            caps = Gst.Caps.from_string(f"video/x-raw,format=NV12,width={self.size[0]},height={self.size[1]},"
-                                        f"framerate=1/1{',colorimetry=' + said if said else ''}")
-        c = GstVideo.VideoInfo.new_from_caps(caps).colorimetry
-        old, full = c.matrix == GstVideo.VideoColorMatrix.BT601, c.range == GstVideo.VideoColorRange(1)
-        return {**self.plane.choice("COLOR_ENCODING", "ITU-R BT.601 YCbCr" if old else "ITU-R BT.709 YCbCr"),
-                **self.plane.choice("COLOR_RANGE", "YCbCr full range" if full else "YCbCr limited range")}
-
-    def _picture(self, dmabuf: int, meta) -> Framebuffer:
-        """The decoder wrote it, the display chip reads it. Nothing is copied."""
-        handle = self.display.import_memory(dmabuf)
+    async def load(self, url: str, *, name: str, audio: bool, software: bool, volume: int) -> None:
+        await self.open()
+        self._hang_up()
+        self.screen.send(f"stop {self.tile.index}")  # the picture of one camera must not stand under the name of the next one
+        self.name = name
+        self._say(name)
+        self.number, self._ended = next(self.streams), asyncio.Event()
         try:
-            return Framebuffer(self.display, handle, meta.width, meta.height, fourcc(FORMATS[meta.format]),
-                               meta.stride[:meta.n_planes], meta.offset[:meta.n_planes])
-        finally:
-            self.display.forget_memory(handle)  # the picture has its own hold on it
+            async with asyncio.timeout(CONNECT):
+                self.stream = await rtsp.connect(url)
+        except Exception as exc:
+            self._no_video()
+            raise ConnectionError(str(exc) or f"no answer in {CONNECT} seconds") from None
+        t = self.tile
+        self.screen.send(f"play {t.index} {self.number} {t.x} {t.y} {t.w} {t.h} {self.stream.channel}", self.stream.sets,
+                         self.stream.sock.fileno())
+        if audio:
+            # The address goes through standard input, because everybody can read a command line.
+            self.sound = subprocess.Popen([sys.executable, "-m", "vviewport.sound"], stdin=subprocess.PIPE)
+            self._tell_sound(url)
+            self._tell_sound(volume)
 
-    def _copy(self, buf, meta) -> Framebuffer:
-        """A software decoder writes to normal memory. Four pictures: shown, on its way, waiting, and being written."""
-        self.turn = (self.turn + 1) % 4
-        if self.turn not in self.pictures:
-            nv12 = meta.n_planes == 2
-            memory = Memory(self.display, meta.width, meta.height * 3 // 2 if nv12 else meta.height, 8 if nv12 else 32)
-            fb = Framebuffer(self.display, memory.handle, meta.width, meta.height, fourcc(FORMATS[meta.format]),
-                             [memory.pitch] * meta.n_planes, [0, memory.pitch * meta.height][:meta.n_planes])
-            self.pictures[self.turn] = fb, memory
-        fb, memory = self.pictures[self.turn]
-        data, pitch, out = buf.extract_dup(0, buf.get_size()), memory.pitch, 0
-        for plane in range(meta.n_planes):
-            stride, at, rows = meta.stride[plane], meta.offset[plane], meta.height >> plane
-            if stride == pitch:
-                memory.map[out:out + rows * pitch] = data[at:at + rows * pitch]
-            else:
-                n = min(stride, pitch)
-                for r in range(rows):
-                    memory.map[out + r * pitch:out + r * pitch + n] = data[at + r * stride:at + r * stride + n]
-            out += rows * pitch
-        return fb
+    def heard(self, what: str, number: int, why: str) -> None:
+        """A message of vvplay about this tile."""
+        if number != self.number:
+            return
+        if what == "shown":
+            self._say(self.name)
+        elif what == "refused":  # for example when all tiles together are too much for the display chip
+            LOG.warning("Tile %d cannot be shown, the display refused %s", self.tile.index + 1, why)
+            self._say(f"{self.name} - cannot be shown".lstrip(" -"))
+        elif what == "ended":
+            LOG.info("Tile %d: %s", self.tile.index + 1, why)
+            self._hang_up()
+            self._no_video()
+            self._ended.set()
 
-    def set_label(self, text: str) -> None:
-        self.name = text
-        self._write(text)
+    def _no_video(self) -> None:
+        if self.name:
+            self._say(f"{self.name} - no video")
 
-    def _write(self, text: str) -> None:
-        paper, t = self.display.paper, self.tile
-        x, y = t.x + 8, t.y + t.h - paper.font.height - 8
-        with self.lock:
-            paper.wipe(x, y, self.text[1])
-            self.text = (text, paper.write(x, y, t.w - 16, text))
+    def _say(self, text: str) -> None:
+        if text == self.text:
+            return
+        font, t = self.screen.font, self.tile
+        self.text = text
+        width, bits = font.draw(text[:(t.w - 16) // font.width - 1]) if text else (0, b"")
+        self.screen.send(f"label {t.index} {t.x + 8} {t.y + t.h - font.height - 8} {width} {font.height if width else 0}", bits)
 
-    def clear(self) -> None:
-        """Black until the next stream. The old one may still send pictures."""
-        with self.lock:
-            self.retry, self.stream, self.pictures = float("inf"), None, {}
-            if self.plane:
-                self.plane.hide()
-            if self.text[0] != self.name:
-                self._write(self.name)
+    def _tell_sound(self, what) -> None:
+        try:
+            self.sound.stdin.write(f"{what}\n".encode())
+            self.sound.stdin.flush()
+        except OSError:
+            pass  # no sound, for example a screen without speakers. The video plays on
 
-    def _refused(self, why: str) -> None:
-        """For example when all tiles together are too much for the display chip."""
-        with self.lock:
-            if not self.plane or self.retry == float("inf"):
-                return  # the stream ended in the meantime
-            self.plane.hide()  # an old picture must not look like live video. It also holds memory of the chip.
-            self._write(f"{self.name} - cannot be shown".lstrip(" -"))
-            self.retry = time.monotonic() + RETRY
-            if not self.complained:
-                self.complained = True
-                LOG.warning("Tile %d cannot be shown, the display refused a picture of %dx%d: %s",
-                            self.tile.index + 1, *self.size, why)
+    def _hang_up(self) -> None:
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+        if self.sound:
+            self.sound.kill()
+            self.sound.wait()
+            self.sound.stdin.close()
+            self.sound = None
 
-    def close(self) -> None:
-        with self.lock:
-            self.set_label("")
-            if self.plane:
-                self.display.give(self.plane)
-                self.plane = None
+    async def ended(self) -> None:
+        await self._ended.wait()
+
+    async def set_volume(self, volume: int) -> None:
+        if self.sound:
+            self._tell_sound(volume)
+
+    async def close(self) -> None:
+        self._hang_up()
+        self.number = 0
+        self.screen.send(f"close {self.tile.index}")
+        self.screen.players.pop(self.tile.index, None)
 
 
 class PiScreen:
-    """The screen for GstPlayer."""
-
-    sink = "appsink emit-signals=true max-buffers=1 drop=true"
-    audio_sink = "alsasink"
-
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self.agent = App(cfg, make_player=lambda tile: GstPlayer(tile, self))
+        self.players: dict[int, PiPlayer] = {}
+        self.agent = App(cfg, make_player=lambda tile: PiPlayer(tile, self))
+        self.failed = False
 
-    def decoder(self, software: Optional[str]) -> str:
-        if not software and Gst.ElementFactory.find(HARDWARE):
-            # The decoder cannot say "full range", which is what UniFi cameras send, and takes no stream with colors or
-            # a profile that it does not list. So it always hears the same, and Surface._color reads what the camera
-            # says. The driver starts with I420, and GStreamer before 1.26.4 can give no picture when it must change that.
-            return (f'capssetter name=camera caps="video/x-h264,colorimetry=bt709,profile=high" ! '
-                    f"{HARDWARE} capture-io-mode=dmabuf ! video/x-raw,format={{I420,NV12}}")
-        return f"{software or 'avdec_h264'} ! videoconvert ! video/x-raw,format={self.software_format}"
+    def send(self, line: str, data: bytes = b"", fd: Optional[int] = None) -> None:
+        try:
+            socket.send_fds(self.link, [line.encode() + b"\n" + data], [] if fd is None else [fd])
+        except OSError as exc:
+            LOG.error("vvplay does not answer: %s", exc)
+            self._gone()
 
-    async def add(self, tile: Tile) -> Surface:
-        return Surface(self, tile)
+    def _read(self) -> None:
+        line = self.link.recv(4096).decode("utf-8", "replace")
+        if not line:
+            self._gone()
+            return
+        what, tile, number, *why = line.split(" ", 3)
+        if player := self.players.get(int(tile)):
+            player.heard(what, int(number), *(why or [""]))
+
+    def _gone(self) -> None:
+        """Without vvplay there is no screen. The service starts again."""
+        if not self.failed:
+            self.failed = True
+            LOG.error("vvplay ended")
+            asyncio.get_running_loop().remove_reader(self.link)
+            self.agent.stop_event.set()
+
+    async def _run(self) -> int:
+        self.link.setblocking(False)
+        asyncio.get_running_loop().add_reader(self.link, self._read)
+        return await self.agent.run()
 
     def run(self) -> int:
-        Gst.init(None)
+        self.link, other = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        program = shutil.which("vvplay", path=f"{Path(__file__).parents[1] / 'player'}:{os.environ.get('PATH', '')}")
+        if not program:
+            LOG.error("The program vvplay is not there. deploy/install.sh makes it")
+            return 1
+        process = subprocess.Popen([program, str(STALL)], stdin=other)
+        other.close()
         try:
-            self.display = Display()
-        except (OSError, RuntimeError) as exc:
-            LOG.error("%s", exc)
-            return 1  # systemd tries again, so the wall starts when the screen is switched on
-        self.software_format = "NV12" if fourcc("NV12") in self.display.free[0].formats else "BGRx"
-        self.cfg.display.width, self.cfg.display.height = self.display.width, self.display.height
-        if not Gst.ElementFactory.find(HARDWARE):
-            LOG.warning("No hardware decoder for H.264 found. The processor decodes, which is too much for a small board.")
-        try:
-            return asyncio.run(self.agent.run())
+            hello = self.link.recv(4096).split()
+            if not hello:
+                return 1  # it said why. systemd tries again, so the wall starts when the screen is switched on
+            width, height, tiles = map(int, hello[1:])
+            self.cfg.display.width, self.cfg.display.height = width, height
+            self.cfg.display.max_tiles, self.cfg.display.max_line = tiles, LINE
+            os.nice(5)  # when there is only one processor, the pictures come first
+            self.font = Font("24x12" if height >= 900 else "20x10")
+            LOG.info("Screen %dx%d", width, height)
+            if self.cfg.display.h265 != "skip":
+                LOG.warning("Cameras with H.265 stay black: this board has no decoder chip for them")
+                self.cfg.display.h265 = "skip"
+            return asyncio.run(self._run()) or int(self.failed)
         finally:
-            self.display.close()
+            self.link.close()  # this ends vvplay
+            try:
+                process.wait(5)
+            except subprocess.TimeoutExpired:
+                process.kill()

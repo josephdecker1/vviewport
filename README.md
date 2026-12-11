@@ -8,7 +8,7 @@ to it in Protect on the attached screen.
 adopted vviewport running on an M1 Mac. Three H.264 cameras played without sound, within 1 second of real
 time after 4.5 minutes. After a restart it reconnected without a new adoption. Another live view showed up without
 a restart. Not tested yet: removal, cycling by time or motion, the one-tile layout with sound, a dropped connection,
-H.265 from a real camera, and a Raspberry Pi. The Pi version is tested on the Linux kernel's virtual display only.
+H.265 from a real camera, and a Raspberry Pi. The Pi version is tested with virtual chips only.
 The test plan is below.
 
 If adoption does not work, there is a fallback mode (`mode = "api"`) that does not need adoption.
@@ -33,7 +33,7 @@ There are three ways to show them (`[display] backend`):
 
 | Backend | For | How |
 |---|---|---|
-| `kms` | Raspberry Pi | One process and no desktop. The Pi's video chip decodes, and its display chip scales the pictures and puts them on the screen. No picture is copied. |
+| `kms` | Raspberry Pi Zero to 3 | No desktop. A small C program, `vvplay`, has the screen and plays all cameras. The Pi's video chip decodes, and its display chip scales the pictures and puts them on the screen. No picture is copied. Python talks to Protect and tells `vvplay` what to show. |
 | `window` | macOS | One process and one window. |
 | `mpv` | Other Linux computers | An X server with one mpv window per tile. |
 
@@ -57,7 +57,7 @@ There are three ways to show them (`[display] backend`):
 | Adoption API and logins | From the spec. Checked against the fake Protect. |
 | Control channel headers and messages | From the spec. Checked against the fake Protect. |
 | The X and mpv version runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
-| The Pi's screen (`kms`) | Checked on the Linux kernel's virtual display, by reading the screen back: 16 tiles, names, an offline camera, 40 live view changes. The install script and the service also ran in a container with the files of Raspberry Pi OS Lite of 2026-12-09. That display takes 32-bit pictures only, cannot scale, and has no video decoder. So scaling, the picture format of the decoder (I420), the colors and the 16-bit text are unchecked on a screen. Their numbers have a test. GStreamer's element for the Pi's decoder ran on a stand-in driver that does not decode. Not run on a Pi. |
+| The Pi's screen (`kms`) | Checked on a virtual display and a virtual decoder, by reading the screen back pixel by pixel: nine tiles with names, the place and the size of each picture, the colors of seven kinds of cameras, an offline camera, a lost connection, 60 live view changes, and a display without room for all tiles. The decoder's driver was the real one of the Pi. See `tests/README.md`. Not run on a Pi: how many cameras the real chips can do at once, and the sound through HDMI, are unchecked. |
 | mpv tile windows and control | Checked on a virtual X screen with mpv 0.37. Bookworm has mpv 0.35. Not run on a Pi. |
 | When the device counts itself as adopted | Checked on a UDM Pro. No adoption loop. vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. |
 | Asking for Medium or Low streams (channel 1 or 2) | Medium checked on a UDM Pro. Low is not tested. If Protect refuses, vviewport falls back to channel 0. |
@@ -69,19 +69,17 @@ There are three ways to show them (`[display] backend`):
 | Protect firmware updates | Ignored. Protect may keep showing an update for this device. Do not press it; nothing happens. |
 | Different VLANs | Not supported for discovery. Keep the Pi on the same network as the console. `controller.announce_port` is an untested option copied from Keystone. |
 
-## Raspberry Pi 3 limits
+## Limits of a Raspberry Pi Zero to 3
 
-- The Pi 3 hardware decoder does H.264 only, up to 1920x1088, about one 1080p30 stream in total.
+- The hardware decoder does H.264 only, up to 1920x1088, about one 1080p30 stream in total.
   It has no H.265 decoder. Set H.265 cameras to H.264 in Protect, or they stay blank
   (`h265 = "skip"`).
 - vviewport adds up the size times frame rate of every tile (the "decode budget", default
   1920x1080x30). Tiles over budget drop to a lower stream, then go blank. With 640x360 30 fps
   Low streams, about 9 tiles fit. A 16-tile layout shows 9 and leaves 7 blank.
-- With `kms` the display chip has a limit too: all source pictures together can be about 6,100 pixels wide. That is
-  nine streams of 640 pixels (from the source of the Linux driver, not tried on a Pi). A tile over the limit says
-  "cannot be shown". So a higher `decode_budget` does not give you more than nine.
-- Memory with `kms`: about 55 MB for five tiles, measured in a virtual machine where a test picture took the place
-  of the decoder. The decoder's own memory comes on top. `mpv` and X took 422 MB for five tiles and 641 MB for nine.
+- With `kms` the display chip has limits too: nine tiles, and about 6,100 pixels in one line of all source pictures together
+  (from the source of the Linux driver, not tried on a Pi). That is nine streams of 640 pixels. vviewport takes smaller streams
+  when they do not fit, then leaves tiles blank. So a higher `decode_budget` does not give you more than nine.
 - The other numbers are estimates. The test plan has you check them.
 
 With the `mpv` backend on a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
@@ -101,10 +99,11 @@ The first start takes 2 to 3 minutes before the window opens, because macOS chec
 Later starts take seconds. The display stays on while you can see the window. Cover or hide the window, and the
 Mac sleeps as usual. Close the window to stop. Protect then shows the Viewport as offline.
 
-## Install on a Raspberry Pi 3
+## Install on a Raspberry Pi
 
-1. Flash **Raspberry Pi OS Lite (64-bit), Trixie or newer** with Raspberry Pi Imager. Turn on SSH in the Imager settings.
-2. Connect the Pi by **Ethernet** to the same network (VLAN) as your Protect console. Connect the
+1. Flash **Raspberry Pi OS Lite, Trixie or newer** with Raspberry Pi Imager: 64-bit for a Pi 3, 32-bit for a Pi Zero W.
+   Turn on SSH in the Imager settings. For a Pi Zero W, set the name and the password of your 2.4 GHz Wi-Fi there too.
+2. Connect a Pi 3 by **Ethernet**. The Pi must be on the same network (VLAN) as your Protect console. Connect the
    screen by HDMI before power-on.
 3. Copy this folder to the Pi and install:
    ```sh
@@ -113,8 +112,8 @@ Mac sleeps as usual. Close the window to stop. Protect then shows the Viewport a
    cd virtual-viewport
    sudo sh deploy/install.sh
    ```
-   The script installs Python and GStreamer packages from the Pi OS repositories, adds a `vviewport` system user,
-   copies the code to `/opt/vviewport`, and enables the service. On other computers, or with
+   The script installs Python, a C compiler and GStreamer (for sound) from the Pi OS repositories, adds a `vviewport`
+   system user, copies the code to `/opt/vviewport`, builds `vvplay` there, and enables the service. On other computers, or with
    `sudo sh deploy/install.sh x11`, it installs X and mpv instead. Then it also writes `/etc/X11/Xwrapper.config`
    (so the service user can start X; a copy of any old file is kept) and turns off the login prompt on the screen.
 4. Edit `/etc/vviewport/config.toml`. Set `[controller] host` to your console's IP, so that only
@@ -198,15 +197,16 @@ it in Protect, not by assigning it to the device.
 | `vviewport/player.py` | mpv windows, one per tile |
 | `vviewport/gstplayer.py` | GStreamer playback, all tiles in one process |
 | `vviewport/macwindow.py` | The one window on macOS |
-| `vviewport/piscreen.py`, `vviewport/kms.py` | The screen of a Raspberry Pi: tiles on the layers of the display chip |
+| `vviewport/piscreen.py` | The screen of a Raspberry Pi: tells `vvplay` what to show |
+| `vviewport/rtsp.py`, `vviewport/sound.py` | For the Pi: the start of a camera connection, and the sound of the one-tile layout |
+| `player/vvplay.c`, `player/stream.h` | The C program that shows the cameras on a Raspberry Pi |
 | `vviewport/apisource.py` | Fallback mode |
 | `tests/` | Tests, including a fake Protect that adopts the device end to end |
 | `deploy/` | Install script, systemd units, X session, example config |
 
 Run the tests with `python3 -m pytest` after `uv pip install -e ".[test]"`. With `.[mac,test]` the tests also play
 real video from a small RTSP server on your machine. On a Mac three tests also use the real
-window, almost invisible and with no Dock icon, so keep the screen on. The tests of the Pi's screen run as root on a
-Linux machine with the `vkms` driver (16 overlays and writeback). One of them also needs a V4L2 decoder for H.264.
+window, almost invisible and with no Dock icon, so keep the screen on. `tests/README.md` says what each test needs.
 
 ## License
 
