@@ -195,9 +195,14 @@ class Agent:
         started = time.monotonic()
         await asyncio.wait_for(player.ended(), 1)  # vkms is slow: it needs 0.1 s for each picture that somebody reads back
         took = time.monotonic() - started
-        await asyncio.sleep(0.2)  # the name
-        pic = self.display.picture()
-        check(black(pic, tile) and label(pic, tile, "Camera 4 - no video"), f"an ended stream turns black after {took * 1000:.0f} ms")
+        for _ in range(10):  # the name comes with the next picture. Each look takes vkms about 0.1 s, more when the VM is busy
+            await asyncio.sleep(0.1)
+            pic = self.display.picture()
+            if black(pic, tile) and label(pic, tile, "Camera 4 - no video"):
+                break
+        shown = time.monotonic() - started
+        check(black(pic, tile) and label(pic, tile, "Camera 4 - no video") and shown < 2,
+              f"an ended stream ends after {took * 1000:.0f} ms, and is black with its name after {shown * 1000:.0f} ms")
         await self.shows(9, {2: "no video"})
 
     async def colors(self) -> None:
