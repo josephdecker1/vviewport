@@ -224,7 +224,7 @@ def test_a_new_size_ends_the_stream(play):
     cam.next()
     parts.append(cam.together(SPS, PPS, KEY, last=True))
     cam.next()
-    parts.append(cam.together(sps(640, 368, crop_bottom=8), PPS, KEY, last=True))
+    parts.append(cam.together(sps(640, 368, crop_bottom=8, colors=1), PPS, KEY, last=True))  # the same colors as before
     pictures, end = play(OK + b"".join(parts))
     assert len(pictures) == 4 and end["end"] == "the camera changed its picture to 640x360"
 

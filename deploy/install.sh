@@ -30,6 +30,9 @@ cp -r "$HERE/vviewport" "$HERE/deploy" /opt/vviewport/
 if [ "$SCREEN" = kms ]; then
   install -d -m 0755 /opt/vviewport/player
   gcc -O2 -o /opt/vviewport/player/vvplay "$HERE/player/vvplay.c"
+  # The decoders work in the memory of the video chip. Its default, 64 or 76 MB, is not for many streams.
+  BOOT=/boot/firmware/config.txt
+  if [ -f $BOOT ] && ! grep -q '^ *gpu_mem' $BOOT; then printf '\n[all]\ngpu_mem=128\n' >> $BOOT; fi
 fi
 install -m 0755 "$HERE/deploy/vviewport" /usr/local/bin/vviewport
 if [ ! -f /etc/vviewport/config.toml ]; then
@@ -54,5 +57,6 @@ echo "Installed. Next:"
 echo "  1. Edit /etc/vviewport/config.toml: set your console's address as host under [controller]"
 grep -q "^backend = \"$([ "$SCREEN" = kms ] && echo kms || echo mpv)\"" /etc/vviewport/config.toml || \
   echo "     and under [display] set backend = \"$([ "$SCREEN" = kms ] && echo kms || echo mpv)\" (your old config has another one)"
-echo "  2. sudo systemctl start vviewport"
+if [ "$SCREEN" = kms ]; then echo "  2. sudo reboot     (the memory for the video chip, gpu_mem, changes only at the start)"
+else echo "  2. sudo systemctl start vviewport"; fi
 echo "  3. journalctl -u vviewport -f"

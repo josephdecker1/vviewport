@@ -83,6 +83,8 @@ There are three ways to show them (`[display] backend`):
 - Memory with `kms`: 23 MB for the Python process and 0.4 MB for `vvplay`, measured on an emulated Pi Zero without the part that
   talks to Protect. That part takes about 4 MB more (measured on 64-bit Linux). The pictures come on top, in memory that the
   chips share: about 8 MB for each camera of 1280x720, 3 MB for 640x360. `mpv` and X took 422 MB for five tiles.
+- The video chip keeps 128 MB for itself (`gpu_mem=128`). The default is 64 MB on a Pi Zero and 76 MB on a Pi 3, and several
+  streams at once need more than one stream does. Nobody has measured the smallest value that works. If you try it, tell me.
 - Processor time with `kms`: about 8 % of a Pi Zero for four streams of 1280x720 at 30 fps. To play these four, set a higher
   `decode_budget`. This is an estimate from an emulated Pi Zero with a model of its caches, and with stand-ins for the chips.
   The real drivers of the display, the decoder and the Wi-Fi come on top. Nobody has measured them yet. Nine streams of 640x360
@@ -125,7 +127,9 @@ Mac sleeps as usual. Close the window to stop. Protect then shows the Viewport a
    (so the service user can start X; a copy of any old file is kept) and turns off the login prompt on the screen.
 4. Edit `/etc/vviewport/config.toml`. Set `[controller] host` to your console's IP, so that only
    your console can adopt the Pi.
-5. `sudo systemctl start vviewport` and watch `journalctl -u vviewport -f`.
+5. `sudo reboot`, then watch `journalctl -u vviewport -f`. The Pi must start again because the script sets `gpu_mem=128` in
+   `/boot/firmware/config.txt`, if there is no `gpu_mem` yet. That is the memory of the video chip, where the decoders work.
+   With X and mpv, `sudo systemctl start vviewport` is enough.
 
 ## Test plan for your network
 
@@ -165,6 +169,9 @@ again every 30 seconds or so. If all tiles say it, look in `journalctl -u vviewp
 
 A tile that says "cannot be shown" gets video, but the display refused it. Usually all tiles together are too much.
 `journalctl -u vviewport` shows the reason.
+
+If some tiles play, the others say "no video", and the journal says "the decoder does not start", then the video chip has
+no memory left. Set a larger `gpu_mem` in `/boot/firmware/config.txt` and restart the Pi.
 
 ## Fallback: show a live view without adoption
 

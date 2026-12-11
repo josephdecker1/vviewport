@@ -279,7 +279,7 @@ static bool take_buffer(struct stream *s)
     if (t->dev < 0) {
         t->dev = open(decoder, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (t->dev < 0 || !inputs_on(t) || !outputs_on(t)) {
-            snprintf(s->end, sizeof s->end, "the decoder does not start for %dx%d: %s", s->sps.w, s->sps.h, strerror(errno));
+            snprintf(s->end, sizeof s->end, "the decoder does not start for %dx%d: %s (is gpu_mem too small?)", s->sps.w, s->sps.h, strerror(errno));
             return false;
         }
     }

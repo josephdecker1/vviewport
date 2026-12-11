@@ -258,6 +258,8 @@ class Agent:
         await self.wall.apply(view(9))
         await self.shows(9)
         before, shared, own = files(self.child), memory(), rss(self.child)
+        await self.wall.apply(view(5))  # each tile gets another place and size
+        await self.shows(5)
         for i in range(60):
             await self.wall.apply(view((1, 9, 4, 5, 2, 8)[i % 6]))
             await asyncio.sleep((0, 0.05, 0.4, 1)[i % 4])
