@@ -1,6 +1,6 @@
 """Runs the screen of the Pi (piscreen.py and vvplay) against a local RTSP server, on the kernel's virtual display.
 
-Usage: pi_app.py <wall|colors|refused|silent|views> <rtsp url> [picture.ppm]. It prints PASSED and exits with 0, or prints what went wrong.
+Usage: pi_app.py <wall|colors|refused|silent|slow|views> <rtsp url> [picture.ppm]. It prints PASSED and exits with 0, or prints what went wrong.
 It needs root, vkms, and a V4L2 decoder for H.264 with the multi-planar interface. tests/README.md says how to get them without a Pi.
 It reads back the picture that the display made and looks at the pixels.
 
@@ -11,6 +11,8 @@ refused   The display has no room for all tiles. The ones without room must be b
           must come back when there is room. Tiles that play must not stop when others do not fit. vvplay must not ask the
           display about a refused tile at each refresh.
 silent    A camera stops sending, and the connection stays open. Its tile must turn black after a while, and the others play on.
+slow      The decoder is slower than the cameras. The tiles must leave pictures out, so that they stay live, and say so once in the
+          log. Also when the time stamps of a camera run twice as fast as the clock.
 views     Protect changes the live view many times, also while tiles still start. The screen must show exactly the last view, and
           nothing may stay behind.
 """
@@ -19,7 +21,10 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -34,6 +39,7 @@ from vviewport.layouts import tiles  # noqa: E402
 BARS = [(1, 1, 1), (1, 1, 0), (0, 1, 1), (0, 1, 0), (1, 0, 1), (1, 0, 0), (0, 0, 1)]  # the test picture, as bright or dark
 LIMIT = Path("/sys/module/vkms/parameters/lbm")  # only with the changed vkms: room in the display chip
 ROOM = 48 << 10  # as in a Pi 0 to 3
+PACE = Path("/sys/module/bcm2835_codec/parameters/pace_ms")  # the time that the decoder takes for a picture
 
 
 def check(ok: bool, what: str) -> None:
@@ -204,7 +210,7 @@ class Agent:
         await self.shows(9, dark)
         await asyncio.sleep(11)  # vvplay tries again each 10 seconds
         await self.shows(9, dark)
-        check(len(refusals) == len(dark), f"one line in the log for each: {refusals}")
+        check(len(warnings) == len(dark), f"one line in the log for each: {warnings}")
         LIMIT.write_text(str(ROOM))
         await self.shows(9)
         await self.wall.clear()
@@ -217,28 +223,43 @@ class Agent:
         check(self.dark(), f"tiles that wait for their next try: {sorted(self.dark())}")
         await self.shows(9)
 
+    async def through(self, copy) -> list:
+        """From now on `copy` passes on what the second camera sends. The list gets functions that close a connection to the app.
+
+        This has its own thread: it takes time to read the screen, and the data must not wait for that.
+        """
+        lines = []
+
+        async def back(reader, writer):
+            while data := await reader.read(1 << 16):
+                writer.write(data)
+
+        async def camera(reader, writer):
+            far = await asyncio.open_connection(host, int(port))
+            lines.append(lambda: loop.call_soon_threadsafe(writer.close))
+            with contextlib.suppress(ConnectionError, asyncio.IncompleteReadError):  # somebody hangs up
+                await asyncio.gather(back(reader, far[1]), copy(far[0], writer))
+        host, port = url.removeprefix("rtsp://").split(":")
+        loop = asyncio.new_event_loop()
+        threading.Thread(target=loop.run_forever, daemon=True).start()
+        relay = await asyncio.to_thread(asyncio.run_coroutine_threadsafe(asyncio.start_server(camera, "127.0.0.1", 0), loop).result)
+
+        async def resolve(cam: str, channel: int) -> str:
+            address = await self.resolve(cam, channel)
+            return address.replace(f":{port}", f":{relay.sockets[0].getsockname()[1]}") if cam == "cam1" else address
+        self.wall.resolver = resolve
+        return lines
+
     async def silent(self) -> None:
-        lines, flow = [], asyncio.Event()  # a writer that nobody holds closes the connection
+        flow = threading.Event()
         flow.set()
 
         async def copy(reader, writer):
             while data := await reader.read(1 << 16):
-                await flow.wait()
+                while not flow.is_set():
+                    await asyncio.sleep(0.05)
                 writer.write(data)
-
-        async def camera(reader, writer):
-            """Between the app and the test server."""
-            far = await asyncio.open_connection(host, int(port))
-            lines.extend((writer, far[1]))
-            with contextlib.suppress(ConnectionError):  # vvplay hangs up at a silent camera
-                await asyncio.gather(copy(reader, far[1]), copy(far[0], writer))
-        host, port = url.removeprefix("rtsp://").split(":")
-        relay = await asyncio.start_server(camera, "127.0.0.1", 0)
-
-        async def through_relay(cam: str, channel: int) -> str:
-            address = await self.resolve(cam, channel)
-            return address.replace(f":{port}", f":{relay.sockets[0].getsockname()[1]}") if cam == "cam1" else address
-        self.wall.resolver = through_relay
+        await self.through(copy)
         await self.wall.apply(view(4))
         await self.shows(4)
         flow.clear()
@@ -249,6 +270,45 @@ class Agent:
         await self.shows(4, {1: "no video"})
         flow.set()
         await self.shows(4)
+
+    async def slow(self) -> None:
+        async def copy(reader, writer):
+            while not writer.is_closing() and (head := await reader.read(1)):
+                if head == b"$":  # a packet. Channel 0 is the video, and bytes 4 to 7 are the time stamp
+                    head += await reader.readexactly(3)
+                    data = bytearray(await reader.readexactly(int.from_bytes(head[2:], "big")))
+                    if head[1] == 0:
+                        data[4:8] = (int.from_bytes(data[4:8], "big") * speed & 0xFFFFFFFF).to_bytes(4, "big")
+                else:
+                    head += await reader.readuntil(b"\r\n\r\n")
+                    data = await reader.readexactly(int((re.search(rb"(?i)content-length: *(\d+)", head) or [0, 0])[1]))
+                writer.write(head + data)
+        lines = await self.through(copy)
+        for speed, wait in (1, 8), (2, 14):
+            await self.wall.apply(view(2))
+            await self.shows(2)
+            PACE.write_text("100")  # 10 pictures a second, and the cameras send 15
+            await asyncio.sleep(wait)
+            await self.shows(2)
+            lines[-1]()  # vvplay sees the end of the connection after all data before it, so this is the age of its data
+            started, player = time.monotonic(), screen.players[1]
+            await asyncio.wait_for(player.ended(), 20)
+            late = time.monotonic() - started
+            PACE.write_text("0")
+            check(late < 1.5, f"time stamps x {speed}: the tile is {late:.1f} s behind its camera")
+            said = sorted(line.split(" stays")[0] for line in warnings if "only with gaps" in line)
+            check(said == ["Tile 1", "Tile 2"], f"one line in the log for each: {said}")
+            warnings.clear()
+            await self.wall.clear()
+        # A pause of the program is no slow decoder. The tiles catch up and leave nothing out.
+        await self.wall.apply(view(2))
+        await self.shows(2)
+        os.kill(self.child, signal.SIGSTOP)
+        await asyncio.sleep(2)
+        os.kill(self.child, signal.SIGCONT)
+        await asyncio.sleep(1)
+        await self.shows(2)
+        check(not warnings, f"nothing to say after a pause of 2 s: {warnings}")
 
     @staticmethod
     def dark() -> dict:
@@ -295,17 +355,17 @@ def memory() -> int:
     return (m["MemTotal"] - m["MemFree"] - m["Buffers"] - m["Cached"] - m["AnonPages"] - m["Slab"]) // 1024
 
 
-class Refusals(logging.Handler):
+class Warnings(logging.Handler):
     def emit(self, record) -> None:
-        if "refused" in record.getMessage():
-            refusals.append(record.getMessage())
+        if record.levelno == logging.WARNING and record.getMessage().startswith("Tile"):
+            warnings.append(record.getMessage())
 
 
 if __name__ == "__main__":
     story, url = {"wall": "wall_"}.get(sys.argv[1], sys.argv[1]), sys.argv[2]
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    refusals: list = []
-    logging.getLogger("vviewport.piscreen").addHandler(Refusals())
+    warnings: list = []
+    logging.getLogger("vviewport.piscreen").addHandler(Warnings())
     cfg = Config()
     cfg.display.decode_budget = 0
     if story == "silent":

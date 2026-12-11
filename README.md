@@ -83,12 +83,17 @@ There are three ways to show them (`[display] backend`):
 - Memory with `kms`: 23 MB for the Python process and 0.4 MB for `vvplay`, measured on an emulated Pi Zero without the part that
   talks to Protect. That part takes about 4 MB more (measured on 64-bit Linux). The pictures come on top, in memory that the
   chips share: about 8 MB for each camera of 1280x720, 3 MB for 640x360. `mpv` and X took 422 MB for five tiles.
+- A view of one camera with sound starts one more process. It takes 42 to 50 MB while the sound plays (64-bit Linux).
 - The video chip keeps 128 MB for itself (`gpu_mem=128`). The default is 64 MB on a Pi Zero and 76 MB on a Pi 3, and several
   streams at once need more than one stream does. Nobody has measured the smallest value that works. If you try it, tell me.
-- Processor time with `kms`: about 8 % of a Pi Zero for four streams of 1280x720 at 30 fps. To play these four, set a higher
-  `decode_budget`. This is an estimate from an emulated Pi Zero with a model of its caches, and with stand-ins for the chips.
+- Processor time with `kms`: about 8 % of a Pi Zero for four streams of 1280x720 at 30 fps. That is the processor only. Four such
+  streams are 1.8 times what the decoder chip is made for, so with the default `decode_budget` vviewport takes smaller streams.
+  The 8 % are an estimate from an emulated Pi Zero with a model of its caches, and with stand-ins for the chips.
   The real drivers of the display, the decoder and the Wi-Fi come on top. Nobody has measured them yet. Nine streams of 640x360
   played on the emulated Pi Zero. With the test server on the same processor they took about 31 %.
+- A decoder that is slower than the cameras makes no old pictures with `kms`. When a tile is a second behind, it leaves out what
+  waits and goes on with the next key picture. UniFi cameras send one every 2 to 4 seconds. The journal then says "stays live only
+  with gaps". A lower `decode_budget` helps.
 - The other numbers are estimates. The test plan has you check them.
 
 With the `mpv` backend on a Pi 4, Pi 5 or an x86 mini PC, set `max_stream_pixels = 0`, `h265 = "hardware"`, a larger
@@ -155,7 +160,8 @@ Run these in order and stop at the first step that fails. Send me the output it 
 7. **Restart.** `sudo systemctl restart vviewport`. The Pi should reconnect by itself, without a new
    adoption, and show the same live view.
 8. **Pi 3 load.** Open a 4-tile and a 9-tile live view. Run `vcgencmd measure_temp` and `top`.
-   Tell me if video stutters or freezes, and the layout and camera models.
+   Tell me if video stutters or freezes, and the layout and camera models. Hold a clock in front of a camera: the screen should
+   be less than 2 seconds behind. Look in the journal for "stays live only with gaps".
 9. **Remove.** In Protect, remove the device. Then
    `sudo systemctl stop vviewport && sudo -u vviewport vviewport reset && sudo systemctl start vviewport`.
    It should show as ready to adopt again.

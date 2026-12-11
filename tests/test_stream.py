@@ -206,6 +206,21 @@ def test_a_lost_packet_costs_one_unit(play):
     assert PICTURES[1].startswith(pictures[1]) and len(pictures[1]) < len(PICTURES[1])
 
 
+def test_a_slow_decoder_goes_on_with_the_next_key_picture(play):
+    cam = Camera()
+    parts = usual(cam)
+    cam.next()
+    pictures, end = play(OK + b"".join(parts + usual(cam)), pause=-1)
+    assert pictures == [PICTURES[0]] * 2 and end["end"] == "" and end["left"] == "0"
+    # The same in the middle of a unit. The camera says too early that the picture is complete.
+    cam = Camera()
+    parts = [cam.together(SPS, PPS), *cam.pieces(KEY, last=False)]
+    parts[4] = parts[4][:5] + bytes([parts[4][5] | 0x80]) + parts[4][6:]
+    cam.next()
+    pictures, _ = play(OK + b"".join(parts + usual(cam)), pause=-1, step=100)
+    assert pictures == [PICTURES[0][:len(PICTURES[0]) - len(KEY) + 401], PICTURES[0]]
+
+
 def test_a_picture_that_is_too_large_is_left_out(play):
     cam = Camera()
     parts = [cam.together(SPS, PPS, KEY, last=True)]

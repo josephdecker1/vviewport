@@ -34,7 +34,7 @@ AAC = first("avenc_aac", "atenc", "fdkaacenc", "voaacenc")
 if not (ENC and DEC and AAC):
     pytest.skip("no H.264 or AAC encoder", allow_module_level=True)
 if ENC == "x264enc":
-    ENC += " tune=zerolatency speed-preset=ultrafast"  # or it holds back 3 seconds of video
+    ENC += " tune=zerolatency speed-preset=ultrafast key-int-max=10"  # or it holds back 3 seconds of video
 
 
 class Surface:

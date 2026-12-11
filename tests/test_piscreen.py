@@ -20,11 +20,13 @@ def vvplay():
     subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", PLAYER / "vvplay", PLAYER / "vvplay.c"], check=True)
 
 
-@pytest.mark.parametrize("story", ["wall", "colors", "refused", "silent", "views"])
+@pytest.mark.parametrize("story", ["wall", "colors", "refused", "silent", "slow", "views"])
 def test_the_screen_shows(vvplay, rtsp, story):  # noqa: F811
     """The stories are in pi_app.py."""
     if story == "refused" and not Path("/sys/module/vkms/parameters/lbm").exists():
         pytest.skip("this virtual display has no limit")
+    if story == "slow" and not Path("/sys/module/bcm2835_codec/parameters/pace_ms").exists():
+        pytest.skip("this virtual decoder is always fast")
     run = subprocess.run([sys.executable, Path(__file__).with_name("pi_app.py"), story, rtsp.url],
                          capture_output=True, text=True, timeout=180)
     assert run.returncode == 0 and "PASSED" in run.stdout, \

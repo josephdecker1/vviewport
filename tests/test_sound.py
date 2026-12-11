@@ -33,7 +33,7 @@ def test_the_sound_follows_the_volume_and_ends_with_its_parent(rtsp, tmp_path): 
                 break
             time.sleep(0.1)
         loud = more()
-        assert loud > 5000
+        assert loud > 5000 and len(rtsp.setups) == 1, "it must not ask for the video too"
         run.stdin.write("25\n")
         assert loud / 5 < more() < loud / 3
         run.stdin.write("0\n")

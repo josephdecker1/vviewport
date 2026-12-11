@@ -232,6 +232,13 @@ static int feed(struct stream *s, const uint8_t *d, int len)
     return at;
 }
 
+/* Leaves out everything until the next key picture. Only while the stream waits for a free buffer, so out is NULL. */
+static void skip(struct stream *s)
+{
+    s->key = false;
+    s->broken = true;                            /* the rest of a unit that has begun */
+}
+
 static void start(struct stream *s, int channel, const void *sets, int len)
 {
     *s = (struct stream){ .channel = channel, .broken = true };

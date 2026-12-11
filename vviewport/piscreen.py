@@ -108,6 +108,8 @@ class PiPlayer:
         elif what == "refused":  # for example when all tiles together are too much for the display chip
             LOG.warning("Tile %d cannot be shown, the display refused %s", self.tile.index + 1, why)
             self._say(f"{self.name} - cannot be shown".lstrip(" -"))
+        elif what == "slow":
+            LOG.warning("Tile %d stays live only with gaps: the decoder is slower than its camera. A lower decode_budget helps", self.tile.index + 1)
         elif what == "ended":
             LOG.info("Tile %d: %s", self.tile.index + 1, why)
             self._hang_up()

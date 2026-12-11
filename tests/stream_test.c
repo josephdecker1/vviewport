@@ -3,6 +3,7 @@
  * stream_test <file> <channel> <bytes of parameter sets> <step> <pause>
  *     The file has the parameter sets and then everything that the connection brings. It comes in steps of so many bytes.
  *     After each picture no buffer is free for <pause> steps. Prints the pictures and what the stream knows at the end.
+ *     With -<pause> the stream then leaves out everything until the next key picture.
  * stream_test <file> <channel> <bytes of parameter sets> fuzz <rounds>
  *     Damages the data in many ways. It must not crash, and the sanitizers must not find anything.
  */
@@ -10,7 +11,7 @@
 #include <assert.h>
 
 static int room = 1 << 16, busy, pause_for, pictures;
-static bool quiet;
+static bool quiet, late;
 
 static bool take_buffer(struct stream *s)
 {
@@ -59,6 +60,7 @@ static void run(const uint8_t *sets, int sets_len, const uint8_t *d, int len, in
         memcpy(buf, part + used, have);
         free(part);
         if (at == len && !used && !busy) break;
+        if (late && busy > 0 && s.key && !s.out) skip(&s);
         if (busy > 0) busy--;
     }
     if (!quiet) printf("size %dx%d%s%s\nend %s\nleft %d\n", s.sps.w, s.sps.h, s.sps.bt601 ? " bt601" : " bt709", s.sps.full ? " full" : "", s.end, have);
@@ -74,7 +76,8 @@ int main(int argc, char **argv)
     int len = fread(file, 1, sizeof file, f), channel = atoi(argv[2]), sets = atoi(argv[3]);
     fclose(f);
     if (strcmp(argv[4], "fuzz")) {
-        pause_for = atoi(argv[5]);
+        pause_for = abs(atoi(argv[5]));
+        late = argv[5][0] == '-';
         run(file, sets, file + sets, len - sets, channel, atoi(argv[4]));
         return 0;
     }
@@ -98,6 +101,7 @@ int main(int argc, char **argv)
         }
         room = any(2) ? 1 << 16 : 1 + any(3000);
         pause_for = any(3);
+        late = any(2);
         busy = 0;
         run(bad, first, bad + first, n - first, channel, 0);
     }

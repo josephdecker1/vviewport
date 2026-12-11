@@ -70,7 +70,7 @@ def load(player, name="Yard"):
 
 
 @pytest.mark.asyncio
-async def test_the_life_of_a_tile(cameras):
+async def test_the_life_of_a_tile(cameras, caplog):
     screen = Screen()
     player = piscreen.PiPlayer(Tile(3, 100, 50, 640, 480), screen)
     await load(player)
@@ -82,6 +82,8 @@ async def test_the_life_of_a_tile(cameras):
     assert screen.take() == [("label 3 108 502 230 20", b"Yard - cannot be shown")]
     player.heard("shown", n, "")
     assert screen.take() == [("label 3 108 502 50 20", b"Yard")]
+    player.heard("slow", n, "")
+    assert screen.take() == [] and "Tile 4 stays live only with gaps" in caplog.text
     player.heard("ended", n, "no picture")
     assert screen.take() == [("label 3 108 502 160 20", b"Yard - no video")]
     await asyncio.wait_for(player.ended(), 1)
