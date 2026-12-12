@@ -18,7 +18,7 @@
  *   label <tile> <x> <y> <w> <h>                     the name as a picture, one bit for each pixel. No data: no name
  *   close <tile>                                     forget the tile
  * It answers:
- *   screen <w> <h> <tiles>                           first of all, with the number of tiles that it can show
+ *   screen <w> <h> <tiles> <hz>                      first of all, with the number of tiles that it can show
  *   shown <tile> <stream>                            the first picture is on the screen, also after a refusal
  *   refused <tile> <stream> <why>                    the display does not take the pictures of this tile now
  *   slow <tile> <stream>                             the decoder is too slow, so the tile leaves pictures out to stay live
@@ -102,7 +102,7 @@ struct tile {
 static struct tile tiles[TILES];
 static struct plane planes[TILES * 2];
 static int card, pairs;
-static uint32_t crtc, screen_w, screen_h;
+static uint32_t crtc, screen_w, screen_h, screen_hz;
 static char decoder[32];
 static uint32_t format;                          /* of the pictures, the same for the decoder and the display */
 static double now, stall = 15;
@@ -687,6 +687,7 @@ static bool open_screen(const char *path)        /* false: no screen on this one
     if (!mode) mode = modes;
     screen_w = mode->hdisplay;
     screen_h = mode->vdisplay;
+    screen_hz = mode->vrefresh;
 
     struct drm_mode_get_encoder e = { .encoder_id = encoders[0] };
     call(card, DRM_IOCTL_MODE_GETENCODER, &e);
@@ -754,7 +755,7 @@ int main(int argc, char **argv)
     }
     if (!found) die("no screen found: is the HDMI cable in, and is the screen on?");
     find_decoder();
-    tell("screen %u %u %d", screen_w, screen_h, pairs);
+    tell("screen %u %u %d %u", screen_w, screen_h, pairs, screen_hz);
 
     struct pollfd f[2] = { { .fd = 0, .events = POLLIN }, { .fd = card, .events = POLLIN } };
     for (bool playing = false;;) {

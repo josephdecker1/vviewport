@@ -1,6 +1,12 @@
+import asyncio
+
+import pytest
+
+from vviewport import piscreen
 from vviewport.apisource import ProtectApi
 from vviewport.config import ApiSourceConfig, DisplayConfig
-from vviewport.display import plan
+from vviewport.display import TilePlan, Wall, membus_cost, plan
+from vviewport.layouts import Tile
 from vviewport.mgmt import reorder_hosts
 
 from fake_controller import CAM_A, CAM_B, CAM_C, camera, configure_body
@@ -90,3 +96,131 @@ def test_api_mode_builds_rtsp_urls(tmp_path):
     assert conf["liveview"]["name"] == "Mine"
     assert api.url(CAM_C, 0) == "rtsp://10.0.0.1:7447/ALIAS1"  # High not shared over RTSP; nearest lower
     assert api.url(CAM_C, 2) == "rtsp://10.0.0.1:7447/ALIAS2"
+
+
+def home(offline=("C2", "Wyze 2")):
+    """The cameras and the live view of a real console on 2026-12-11, as Protect sent them. C2 and Wyze 2 were
+    offline. Protect's list for Wyze 2 was not read, so it has the streams of Wyze 1 here."""
+    def cam(cid, name, *streams):
+        c = camera(cid, name)
+        c["channels"] = [{"id": i, "enabled": True, "width": w, "height": h, "fps": 30.0} for i, (w, h) in enumerate(streams)]
+        c["isConnected"] = name not in offline
+        return c
+    body = configure_body(layout=6)
+    body["cameras"] = [cam("c1", "C1", (3840, 2160), (1280, 720), (640, 360)),
+                       cam("c2", "C2", (3840, 2160), (1280, 720), (640, 360)),
+                       cam("door", "Doorbell", (1600, 1200), (960, 720), (480, 360)),
+                       cam("base", "Wyze 1", (1920, 1080), (1920, 1080), (640, 360)),
+                       cam("back", "Wyze 2", (1920, 1080), (1920, 1080), (640, 360))]
+    body["liveview"]["slots"] = [{"cameras": [c] if c else []} for c in ("c1", "c2", "door", None, "base", "back")]
+    return body
+
+
+def pi(tiles=9, hz=60, **kw):
+    """The settings that a Pi Zero to 3 runs with, set the way piscreen sets them after vvplay's first line."""
+    cfg = DisplayConfig(width=1920, height=1080, **kw)
+    piscreen.limits(cfg, tiles, hz)
+    return cfg
+
+
+def test_in_the_view_of_2026_12_11_the_doorbell_gets_its_sharper_stream():
+    """C1 fills the big tile with 1280x720, the largest stream the decoder takes. The two offline cameras take no room
+    from the decoder, so the Doorbell gets 960x720 at 1.2 Mbit/s instead of 480x360 at 0.2 Mbit/s. Wyze 1 stays
+    small, because its next stream is 1920x1080 at 30 pictures a second: all of the decoder."""
+    assert [x.channel for x in plan(home(), 1920, 1080, pi())] == [1, 2, 1, None, 2, 2]
+
+
+def test_with_every_camera_online_the_doorbell_keeps_its_small_stream():
+    assert [x.channel for x in plan(home(offline=()), 1920, 1080, pi())] == [1, 2, 2, None, 2, 2]
+
+
+def test_the_mac_window_keeps_the_stream_that_fits_the_tile():
+    assert [x.channel for x in plan(home(), 1920, 1080, DisplayConfig())] == [1, 2, 2, None, 2, 2]
+
+
+def test_the_display_chip_reads_what_the_driver_counts():
+    """vc4_plane_calc_load() for the Doorbell's 960x720 in a 638x358 tile. The picture is 358 high on the screen, so the
+    brightness plane is read 3 times (720 / 358, rounded up) and the color plane twice, at each refresh."""
+    p = TilePlan(tile=Tile(0, 0, 0, 638, 358), cameras=["door"], channel=1)
+    cams = {c["id"]: c for c in home()["cameras"]}
+    assert membus_cost(p, cams, 60) == (960 * 720 * 3 + 480 * 360 * 2 * 2) * 60 == 165_888_000
+    assert membus_cost(TilePlan(tile=Tile(0, 0, 0, 638, 358), cameras=["c2"], channel=1), cams, 60) == 0  # offline
+    # C1's 1280x720 in the tall tile of layout 3 is 539 lines high, not 1078, so it is read twice.
+    tall = TilePlan(tile=Tile(0, 0, 0, 958, 1078), cameras=["c1"], channel=1)
+    assert membus_cost(tall, cams, 60) == (1280 * 720 * 2 + 640 * 360 * 1 * 2) * 60
+    # The names on the screen are layers too: nine of them, up to 32 rows of 2 bytes as wide as the screen.
+    assert pi().max_membus == piscreen.MEMBUS - 9 * 1920 * 32 * 2 * 60
+
+
+def test_sharper_streams_stop_where_the_display_chip_could_not_read_them_in_time():
+    """Nine tiles of a camera with 2 pictures a second: the decoder has room for nine 1920x1080 streams, the display chip
+    does not. The driver refuses a screen that needs more than 1.5 GiB a second (vc4_load_tracker_atomic_check)."""
+    body = wall(9, 1920, 1080, fps=2)
+    cfg = pi()
+    p = plan(body, 1920, 1080, cfg)
+    cams = {c["id"]: c for c in body["cameras"]}
+    assert 0 < sum(x.channel < 2 for x in p) < 9
+    assert sum(membus_cost(x, cams, 60) for x in p) <= cfg.max_membus
+    cfg.max_membus = 0
+    assert [x.channel for x in plan(body, 1920, 1080, cfg)] == [0] * 9
+
+
+def test_vvplay_says_the_refresh_of_the_screen():
+    """A screen at 75 refreshes a second makes the display chip read more, so fewer tiles get a sharper stream."""
+    body = wall(9, 1920, 1080, fps=2)
+    at = {hz: sum(x.channel < 2 for x in plan(body, 1920, 1080, pi(hz=hz))) for hz in (60, 75)}
+    assert at[75] < at[60]
+
+
+class Quiet:
+    """A player whose stream never ends."""
+    async def open(self): pass
+    async def load(self, url, **kw): pass
+    async def ended(self): await asyncio.Event().wait()
+    async def set_volume(self, volume): pass
+    async def close(self): pass
+
+
+async def answer(cam, channel):
+    return f"rtsp://camera/{cam}/{channel}"
+
+
+@pytest.mark.asyncio
+async def test_cameras_that_come_back_take_their_room_back():
+    """A camera that comes or goes changes the room in the decoder. With C2 back the decoder is exactly full, and the
+    Doorbell keeps its sharper stream. With Wyze 2 back too, it gets its small one. When C2 goes again, the
+    Doorbell is sharp again."""
+    w = Wall(pi(), 1920, 1080, lambda tile: Quiet(), answer)
+    await w.apply(home())
+    channels = lambda: [x.channel for x in w.plans]  # noqa: E731
+    assert channels() == [1, 2, 1, None, 2, 2]
+    for cam, connected, want in (("c2", True, [1, 2, 1, None, 2, 2]), ("back", True, [1, 2, 2, None, 2, 2]),
+                                 ("c2", False, [1, 2, 1, None, 2, 2])):
+        w.camera_update(cam, {"isConnected": connected})
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if channels() == want and w.cameras[cam]["isConnected"] is connected:
+                break
+        assert channels() == want, cam
+    await w.clear()
+
+
+def test_a_tile_never_gets_a_stream_larger_than_the_decoder_takes():
+    """Without a decode budget a tile sharpens as far as the display chip allows. A camera alone on the screen could
+    be read at 2688x1512, but that is larger than the 1920x1088 that the decoder of a Pi 0 to 3 takes."""
+    assert plan(configure_body(layout=1), 1920, 1080, pi(decode_budget=0))[0].channel == 1
+    assert [x.channel for x in plan(home(), 1920, 1080, pi(decode_budget=0))] == [1, 2, 0, None, 0, 2]
+
+
+def test_offline_cameras_take_no_line_memory():
+    """With the Doorbell sharper, the three online pictures need 1280 + 638 + 640 pixels of each line."""
+    cfg = pi()
+    cfg.max_line = 2600
+    assert [x.channel for x in plan(home(), 1920, 1080, cfg)] == [1, 2, 1, None, 2, 2]
+
+
+def test_the_cheapest_step_comes_first_so_more_tiles_get_sharper():
+    """With both Wyze cameras offline the decoder has room for either the Doorbell (+15.6 million pixels a second) or
+    C2 (+20.7 million), not both. The cheaper step goes first."""
+    p = plan(home(offline=("Wyze 1", "Wyze 2")), 1920, 1080, pi())
+    assert [x.channel for x in p] == [1, 2, 1, None, 2, 2]

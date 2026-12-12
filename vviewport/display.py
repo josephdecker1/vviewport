@@ -68,6 +68,16 @@ def channel_for(cam: dict, want: int) -> Optional[int]:
     return max(chans)
 
 
+def _online(cam: dict) -> bool:
+    """Protect says isConnected false for an offline camera. Its tile waits for it and takes no room from the others."""
+    return cam.get("isConnected") is not False
+
+
+def _stream(cam: dict, want: int) -> dict:
+    cid = channel_for(cam, want)
+    return (_channels(cam).get(cid) if cid is not None else None) or {}
+
+
 def _is_h265(cam: dict) -> bool:
     return str(cam.get("videoCodec") or "").lower() in ("h265", "hevc")
 
@@ -102,6 +112,8 @@ def plan(configure: dict, width: int, height: int, cfg: DisplayConfig) -> list[T
         p.channel = _first_channel(p, cams, cfg)
         out.append(p)
     _fit_budget(out, cams, cfg)
+    if cfg.sharpen:
+        _sharpen(out, cams, cfg)
     return out
 
 
@@ -143,6 +155,8 @@ def tile_cost(p: TilePlan, cams: dict) -> float:
         return 0.0
     worst = 0.0
     for c in p.cameras:
+        if not _online(cams[c]):
+            continue
         cid = channel_for(cams[c], p.channel)
         ch = _channels(cams[c]).get(cid) if cid is not None else None
         cost = _cost(ch) if ch else 1280 * 720 * 30
@@ -156,9 +170,63 @@ def line_cost(p: TilePlan, cams: dict) -> int:
     """Pixels that the display chip of a Pi 0 to 3 keeps for each line of this tile (__vc4_lbm_size() in the kernel)."""
     if p.channel is None:
         return 0
-    chans = [_channels(cams[c]).get(channel_for(cams[c], p.channel), {}) for c in p.cameras]
+    chans = [_channels(cams[c]).get(channel_for(cams[c], p.channel), {}) for c in p.cameras if _online(cams[c])]
     widths = [ch.get("width") or 1280 for ch in chans]
-    return max(w if 3 * p.tile.w >= 2 * w else p.tile.w for w in widths)
+    return max((w if 3 * p.tile.w >= 2 * w else p.tile.w for w in widths), default=0)
+
+
+def membus_cost(p: TilePlan, cams: dict, refresh: int) -> int:
+    """Bytes a second that the display chip reads for this tile, counted as vc4_plane_calc_load() counts them for NV12:
+    each plane of the picture once for every started step of shrinking (720 lines into 358 are 3), at each refresh."""
+    if p.channel is None:
+        return 0
+    worst = 0
+    for c in p.cameras:
+        if not _online(cams[c]):
+            continue
+        ch = _stream(cams[c], p.channel)
+        w, h = ch.get("width") or 1280, ch.get("height") or 720
+        shown = (p.tile.w * h + w // 2) // w  # as vvplay's put() places it: as large as possible in the tile
+        shown = max(1, min(shown, p.tile.h))
+        brightness = w * h * -(-h // shown)
+        color = (w // 2) * (h // 2) * -(-(h // 2) // shown) * 2
+        worst = max(worst, (brightness + color) * refresh)
+    return worst
+
+
+def _limits(cfg: DisplayConfig) -> tuple:
+    return ((cfg.decode_budget, tile_cost, "over decode budget"),
+            (cfg.max_line, line_cost, "all pictures together are too wide for the display chip"),
+            (cfg.max_membus, lambda p, cams: membus_cost(p, cams, cfg.refresh),
+             "the display chip cannot read all pictures in time"))
+
+
+def _sharpen(plans: list[TilePlan], cams: dict, cfg: DisplayConfig) -> None:
+    """Room that is left goes to sharper pictures, the cheapest step first: a tile gets its next larger stream while
+    every limit still holds. The small streams of UniFi cameras carry little data (0.2 and 0.3 Mbit/s on the Doorbell
+    and the C1 of 2026-12-11), so a larger stream shrunk into the tile looks sharper."""
+    limits = _limits(cfg)
+    while True:
+        steps = []
+        for p in plans:
+            if p.channel is None or p.software or not any(_online(cams[c]) for c in p.cameras):
+                continue
+            old, before = p.channel, tile_cost(p, cams)
+            for new in range(old - 1, -1, -1):  # the next channel that is a different stream for one of its cameras
+                if any(channel_for(cams[c], new) != channel_for(cams[c], old) for c in p.cameras):
+                    break
+            else:
+                continue
+            if cfg.max_stream_pixels and any(_too_big(cams[c], new, cfg) for c in p.cameras):
+                continue
+            p.channel = new
+            if all(not budget or sum(cost(x, cams) for x in plans) <= budget for budget, cost, _ in limits):
+                steps.append((tile_cost(p, cams) - before, -p.tile.w * p.tile.h, p.tile.index, new))
+            p.channel = old
+        if not steps:
+            return
+        _, _, index, new = min(steps)
+        next(p for p in plans if p.tile.index == index).channel = new
 
 
 def _fit_budget(plans: list[TilePlan], cams: dict, cfg: DisplayConfig) -> None:
@@ -166,8 +234,7 @@ def _fit_budget(plans: list[TilePlan], cams: dict, cfg: DisplayConfig) -> None:
         p.channel = None
         p.reason = f"the display chip has room for {cfg.max_tiles} tiles"
         LOG.warning("Tile %d left blank: %s", p.tile.index + 1, p.reason)
-    for budget, cost, reason in ((cfg.decode_budget, tile_cost, "over decode budget"),
-                                 (cfg.max_line, line_cost, "all pictures together are too wide for the display chip")):
+    for budget, cost, reason in _limits(cfg):
         while budget and sum(cost(p, cams) for p in plans) > budget:
             live = [p for p in plans if p.channel is not None]
             # Costliest first; between equals, the smallest tile on screen loses quality first.
@@ -292,42 +359,60 @@ class Wall:
         self.plans: list[TilePlan] = []
         self.volume = 100
         self._lock = asyncio.Lock()
+        self._configure: Optional[dict] = None
+        self._again: Optional[asyncio.Task] = None
 
     async def apply(self, configure: dict) -> None:
         async with self._lock:
-            self.cameras = {c["id"]: dict(c) for c in (configure.get("cameras") or [])
-                            if isinstance(c, dict) and c.get("id")}
-            plans = plan(configure, self.width, self.height, self.cfg)
-            layout = (configure.get("liveview") or {}).get("layout")
-            LOG.info("Live view: layout %s, %d tiles", layout, len(plans))
-            for p in plans:
-                names = ", ".join(self.cameras[c].get("name", c) for c in p.cameras) or "-"
-                LOG.info("  tile %d: %s, channel %s%s", p.tile.index + 1, names,
-                         "blank" if p.channel is None else p.channel,
-                         f" ({p.reason})" if p.reason else "")
-            old = self.runners
-            keep: dict[int, TileRunner] = {}
-            new_keys = {p.tile.index: p.key() for p in plans}
-            for idx, r in list(old.items()):
-                if new_keys.get(idx) == r.plan.key():
-                    keep[idx] = r
-                else:
-                    await r.stop()
-            for p in plans:
-                if p.tile.index in keep or p.channel is None or not p.cameras:
-                    continue
-                r = TileRunner(p, self)
-                keep[p.tile.index] = r
-                r.start()
-            self.runners = keep
-            self.plans = plans
+            await self._apply(configure)
+
+    async def _plan_again(self) -> None:
+        """The room of a camera that comes or goes in the decoder moves to the other tiles, or back. The cameras
+        are the newest ones, with their updates, and the view is the newest that Protect sent."""
+        async with self._lock:
+            if self._configure is not None:
+                await self._apply({**self._configure, "cameras": list(self.cameras.values())})
+
+    async def _apply(self, configure: dict) -> None:
+        self._configure = configure
+        self.cameras = {c["id"]: dict(c) for c in (configure.get("cameras") or [])
+                        if isinstance(c, dict) and c.get("id")}
+        plans = plan(configure, self.width, self.height, self.cfg)
+        layout = (configure.get("liveview") or {}).get("layout")
+        LOG.info("Live view: layout %s, %d tiles", layout, len(plans))
+        for p in plans:
+            names = ", ".join(self.cameras[c].get("name", c) for c in p.cameras) or "-"
+            LOG.info("  tile %d: %s, channel %s%s", p.tile.index + 1, names,
+                     "blank" if p.channel is None else p.channel,
+                     f" ({p.reason})" if p.reason else "")
+        old = self.runners
+        keep: dict[int, TileRunner] = {}
+        new_keys = {p.tile.index: p.key() for p in plans}
+        for idx, r in list(old.items()):
+            if new_keys.get(idx) == r.plan.key():
+                keep[idx] = r
+            else:
+                await r.stop()
+        for p in plans:
+            if p.tile.index in keep or p.channel is None or not p.cameras:
+                continue
+            r = TileRunner(p, self)
+            keep[p.tile.index] = r
+            r.start()
+        self.runners = keep
+        self.plans = plans
 
     def camera_update(self, cam_id: str, delta: dict) -> None:
         cam = self.cameras.get(cam_id)
         if cam is None:
             return
         old_motion = cam.get("lastMotion") or 0
+        was_online = _online(cam)
         cam.update(delta)
+        if _online(cam) != was_online and self._configure is not None:
+            LOG.info("%s is %s: the tiles get their streams again", cam.get("name", cam_id),
+                     "offline" if was_online else "back")
+            self._again = asyncio.get_running_loop().create_task(self._plan_again())
         new_motion = delta.get("lastMotion")
         if isinstance(new_motion, (int, float)) and new_motion > old_motion:
             for r in self.runners.values():

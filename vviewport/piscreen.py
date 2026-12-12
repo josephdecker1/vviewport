@@ -30,6 +30,16 @@ FONTS = "/usr/share/consolefonts/Lat15-TerminusBold{}.psf.gz"
 CONNECT = 10  # seconds for the start of a stream
 STALL = 15  # seconds without a new picture count as a dead stream, at the start too
 LINE = 6144  # pixels in one line of all pictures together: the line memory of the display chip in a Pi 0 to 3, 48 K words
+MEMBUS = (1 << 30) + (1 << 29)  # bytes a second that the display chip may read. vc4_load_tracker_atomic_check() refuses more
+NAME_ROWS = 32  # a name is at most 24 rows of 2 bytes, as wide as its tile
+
+
+def limits(display, tiles: int, hz: int) -> None:
+    """What the display chip of a Pi 0 to 3 can show, for the screen that vvplay found. The names keep their share of
+    MEMBUS. The room that is left goes to sharper pictures."""
+    display.max_tiles, display.max_line, display.refresh = tiles, LINE, hz
+    display.max_membus = MEMBUS - tiles * display.width * NAME_ROWS * 2 * hz
+    display.sharpen = True
 
 
 class Font:
@@ -206,9 +216,9 @@ class PiScreen:
             hello = self.link.recv(4096).split()
             if not hello:
                 return 1  # it said why. systemd tries again, so the wall starts when the screen is switched on
-            width, height, tiles = map(int, hello[1:])
+            width, height, tiles, *hz = map(int, hello[1:])
             self.cfg.display.width, self.cfg.display.height = width, height
-            self.cfg.display.max_tiles, self.cfg.display.max_line = tiles, LINE
+            limits(self.cfg.display, tiles, hz[0] if hz else 60)
             os.nice(5)  # when there is only one processor, the pictures come first
             self.font = Font("24x12" if height >= 900 else "20x10")
             LOG.info("Screen %dx%d", width, height)
