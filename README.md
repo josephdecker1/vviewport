@@ -80,6 +80,17 @@ There are three ways to show them (`[display] backend`):
 - With `kms` the display chip has limits too: nine tiles, and about 6,100 pixels in one line of all source pictures together
   (from the source of the Linux driver, not tried on a Pi). That is nine streams of 640 pixels. vviewport takes smaller streams
   when they do not fit, then leaves tiles blank. So a higher `decode_budget` does not give you more than nine.
+- With `kms` and `quality = "auto"`, room that is left in the decoder goes to sharper pictures: a small tile gets its
+  camera's next larger stream, the cheapest step first. The small streams of UniFi cameras carry little data (0.2 Mbit/s for
+  the 480x360 of a G4 Doorbell Pro, against 1.2 Mbit/s for its 960x720), so the larger stream shrunk into the tile looks
+  sharper. This fills the decoder to 90 % of `decode_budget` at most: a Pi Zero W kept every camera at full rate at 89 % by
+  this count, which was 83 % in fact, because one camera sends 15 pictures a second where Protect lists 30. Nobody has
+  measured more. The display chip must read the larger picture at every refresh, and the Linux driver
+  refuses a screen that needs more than 1.5 GiB a second, so vviewport counts that too, the way the driver does.
+  `sharpen = false` turns it off.
+- An offline camera keeps its tile and takes no room from the others. When its stream starts again, or Protect says on its
+  updates channel that it is back, all tiles get their streams again, and a sharper tile can go back to its small stream.
+  Nobody has seen that message from a real console yet.
 - Memory with `kms`, measured on a real Pi Zero W with three cameras: 27.6 MB for the Python process and 0.6 MB for `vvplay`.
   The pictures come on top, in memory that the chips share: 22.2 MB for one camera of 960x720 and two of 640x360. The decoder
   firmware asks for 10 pictures of each stream. `mpv` and X took 422 MB for five tiles.

@@ -181,7 +181,8 @@ def test_a_long_name_stays_in_its_tile(cameras):
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS does not have this kind of socket")
-@pytest.mark.parametrize("program,result", [(None, 1), ("exit 1", 1), ("printf 'screen 1920 1080 9' >&0; sleep 0.3", 1)])
+@pytest.mark.parametrize("program,result", [(None, 1), ("exit 1", 1), ("printf 'screen 1920 1080 9' >&0; sleep 0.3", 1),
+                                            ("printf 'screen 1920 1080 9 75' >&0; sleep 0.3", 1)])
 def test_without_vvplay_the_app_ends(monkeypatch, tmp_path, font, program, result):
     """Not there, no screen, or it dies later. systemd starts the app again."""
     if program:
@@ -202,3 +203,5 @@ def test_without_vvplay_the_app_ends(monkeypatch, tmp_path, font, program, resul
     if program and "screen" in program:
         assert (cfg.display.width, cfg.display.height, cfg.display.max_tiles, cfg.display.max_line) == (1920, 1080, 9, 6144)
         assert cfg.display.h265 == "skip"
+        hz = 75 if " 75'" in program else 60  # an old vvplay says no refresh
+        assert cfg.display.refresh == hz and cfg.display.max_membus == piscreen.MEMBUS - 9 * 1920 * 32 * 2 * hz

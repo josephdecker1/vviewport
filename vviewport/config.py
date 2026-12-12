@@ -66,6 +66,13 @@ class DisplayConfig:
     # "kms" sets both.
     max_tiles: int = 0
     max_line: int = 0
+    # Bytes a second that the display chip may read for the camera pictures, and the refresh of the screen it counts with.
+    # 0 means no limit. "kms" sets both.
+    max_membus: int = 0
+    refresh: int = 60
+    # With quality "auto" on kms, give a tile a larger stream than it needs while every limit above holds: it looks
+    # sharper, because the small streams of UniFi cameras carry little data. false turns it off.
+    sharpen: bool = True
     # What to do with H.265 cameras: "software" (CPU decode, slow on a Pi 3), "skip" (leave blank),
     # or "hardware" (Pi 4/5 and most x86 boxes).
     h265: str = "software"
