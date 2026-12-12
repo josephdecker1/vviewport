@@ -14,6 +14,8 @@ for m in bcm2835_codec vkms; do
 done
 modprobe -a drm_client_lib drm_kms_helper drm_shmem_helper v4l2-mem2mem videobuf2-dma-contig 2>/dev/null || true
 insmod gpu/drm/vkms/vkms.ko enable_overlay=1 enable_writeback=1 enable_cursor=1
+[ -e /sys/class/drm/card0-Writeback-1 ] || {   # vvplay takes the first display, and the test reads back vkms only
+  echo "card0 is not the virtual display: use a VM with no display device of its own (ls /sys/class/drm)" >&2; exit 1; }
 insmod staging/vc04_services/bcm2835-codec/bcm2835-codec.ko "$@"
 if [ "${DECODE:-1}" != 0 ]; then
   setsid python3 "$D/decode.py" > "$PI/decode.log" 2>&1 < /dev/null &

@@ -29,8 +29,8 @@ Raspberry Pi kernel for 7.3. Both stop with a message on any other kernel.
   files changed, and run the test. Remove the VM with `limactl delete -f vvp-pi`.
 - On a Debian 13 VM of your own, as root: `tests/pi-chips/setup.sh`, restart, `tests/pi-chips/build.sh`,
   `tests/pi-chips/load.sh` (again after each restart and each build), then `python3 -m pytest tests/test_piscreen.py`.
-  Use a VM. On a real computer `vvplay` takes its graphics card instead of the virtual display, and Secure Boot refuses the
-  drivers, because they are not signed.
+  Use a VM with no display device of its own, as Lima makes. Elsewhere `vvplay` takes the real display instead of the
+  virtual one, and `load.sh` stops. Secure Boot also refuses the drivers, because they are not signed.
 
 `tests/pi-chips/codec/fakefw.c`, `codec/fake_bus.h` and `vkms-like-vc4.py` are GPL-2.0, because they build into or change Linux kernel
 drivers. The rest of this repository is Apache-2.0. See `NOTICE`.
