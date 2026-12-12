@@ -18,11 +18,6 @@ import ssl
 from pathlib import Path
 from typing import Any, Optional
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
-
 LOG = logging.getLogger(__name__)
 
 
@@ -31,6 +26,12 @@ def ensure_certificate(state_dir: Path, ip: str) -> tuple[Path, Path]:
     key_path = Path(state_dir) / "device.key"
     if cert_path.is_file() and key_path.is_file():
         return cert_path, key_path
+    # Only here, because it takes 4 MB of memory and this runs once in the life of the device.
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([
         x509.NameAttribute(NameOID.COMMON_NAME, "UI RSA"),

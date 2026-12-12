@@ -152,24 +152,33 @@ def tile_cost(p: TilePlan, cams: dict) -> float:
     return worst
 
 
+def line_cost(p: TilePlan, cams: dict) -> int:
+    """Pixels that the display chip of a Pi 0 to 3 keeps for each line of this tile (__vc4_lbm_size() in the kernel)."""
+    if p.channel is None:
+        return 0
+    chans = [_channels(cams[c]).get(channel_for(cams[c], p.channel), {}) for c in p.cameras]
+    widths = [ch.get("width") or 1280 for ch in chans]
+    return max(w if 3 * p.tile.w >= 2 * w else p.tile.w for w in widths)
+
+
 def _fit_budget(plans: list[TilePlan], cams: dict, cfg: DisplayConfig) -> None:
-    if not cfg.decode_budget:
-        return
-    while sum(tile_cost(p, cams) for p in plans) > cfg.decode_budget:
-        live = [p for p in plans if p.channel is not None]
-        if not live:
-            return
-        down = [p for p in live if p.channel < 2]
-        if down:
-            # Costliest first; between equals, the smallest tile on screen loses quality first.
-            p = max(down, key=lambda x: (tile_cost(x, cams), -x.tile.w * x.tile.h))
-            p.channel += 1
-            continue
-        # Nothing left to downgrade: blank the costliest tile (smallest on screen first if equal).
-        p = max(live, key=lambda x: (tile_cost(x, cams), -x.tile.w * x.tile.h))
+    for p in [p for p in plans if p.channel is not None][cfg.max_tiles or len(plans):]:
         p.channel = None
-        p.reason = "over decode budget"
-        LOG.warning("Tile %d left blank: decode budget used up", p.tile.index + 1)
+        p.reason = f"the display chip has room for {cfg.max_tiles} tiles"
+        LOG.warning("Tile %d left blank: %s", p.tile.index + 1, p.reason)
+    for budget, cost, reason in ((cfg.decode_budget, tile_cost, "over decode budget"),
+                                 (cfg.max_line, line_cost, "all pictures together are too wide for the display chip")):
+        while budget and sum(cost(p, cams) for p in plans) > budget:
+            live = [p for p in plans if p.channel is not None]
+            # Costliest first; between equals, the smallest tile on screen loses quality first.
+            # With nothing left to downgrade, it goes blank.
+            p = max([p for p in live if p.channel < 2] or live, key=lambda x: (cost(x, cams), -x.tile.w * x.tile.h))
+            if p.channel < 2:
+                p.channel += 1
+                continue
+            p.channel = None
+            p.reason = reason
+            LOG.warning("Tile %d left blank: %s", p.tile.index + 1, reason)
 
 
 # ---------------------------------------------------------------------------- runtime

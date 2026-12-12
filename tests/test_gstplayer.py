@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from pathlib import Path
 
@@ -34,7 +35,7 @@ AAC = first("avenc_aac", "atenc", "fdkaacenc", "voaacenc")
 if not (ENC and DEC and AAC):
     pytest.skip("no H.264 or AAC encoder", allow_module_level=True)
 if ENC == "x264enc":
-    ENC += " tune=zerolatency speed-preset=ultrafast"  # or it holds back 3 seconds of video
+    ENC += " tune=zerolatency speed-preset=ultrafast key-int-max=10"  # or it holds back 3 seconds of video
 
 
 class Surface:
@@ -72,10 +73,17 @@ class Screen:
         return self.surface
 
 
+COLORS = {  # range, matrix, curve and primaries, as numbers of GStreamer. UniFi cameras send the first one
+    "full709": "width=960,height=720,colorimetry=1:3:5:1", "bt709": "width=640,height=360,colorimetry=bt709",
+    "bt601": "width=640,height=360,colorimetry=bt601", "full601": "width=640,height=360,colorimetry=1:4:16:4",
+    "nothing720": "width=1280,height=720", "nothing360": "width=640,height=360", "large": "width=1920,height=1080"}
+
+
 class Server:
-    """Serves /yard, /gate and, for the window, /cam0 to /cam8. Each one has video and sound.
+    """Serves /yard, /gate, the cameras of COLORS, and /cam0 to /cam8 for the window and the Pi. Each one has video and sound.
 
     Each cam has a width of its own (320, 352, 384 ...), so that a picture shows from which camera it comes.
+    /clock sends 30 pictures a second. Each is grey, and the grey says when it was made, see ages() in pi_app.py.
     """
 
     def __init__(self):
@@ -83,14 +91,29 @@ class Server:
         server = GstRtspServer.RTSPServer.new()
         server.set_address("127.0.0.1")
         server.set_service("0")
-        for path in ("yard", "gate", *(f"cam{i}" for i in range(9))):
-            factory, width = GstRtspServer.RTSPMediaFactory.new(), 320 + 32 * int(path[3:] if path[:3] == "cam" else 0)
+        sizes = {"yard": "width=320,height=240", "gate": "width=320,height=240",
+                 **{f"cam{i}": f"width={320 + 32 * i},height=240" for i in range(9)}, **COLORS}
+        for path, size in sizes.items():
+            factory = GstRtspServer.RTSPMediaFactory.new()
             factory.set_launch(
-                f"( videotestsrc is-live=true ! video/x-raw,format=I420,width={width},height=240,framerate=15/1 ! valve name=valve ! "
+                f"( videotestsrc is-live=true ! video/x-raw,format=I420,{size},framerate=15/1 ! valve name=valve ! "
                 f"videoconvert ! {ENC} ! h264parse ! rtph264pay name=pay0 pt=96 config-interval=1 "
                 f"audiotestsrc is-live=true ! audioconvert ! {AAC} ! aacparse ! rtpmp4gpay name=pay1 pt=97 )")
             factory.connect("media-configure", lambda _f, media: self.media.append(media))
             server.get_mount_points().add_factory(f"/{path}", factory)
+        clock = GstRtspServer.RTSPMediaFactory.new()
+        clock.set_launch(f"( videotestsrc name=clock pattern=solid-color is-live=true ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 ! "
+                         f"{ENC} ! h264parse ! rtph264pay name=pay0 pt=96 config-interval=1 )")
+        clocks = deque(maxlen=2)
+        clock.connect("media-configure", lambda _f, media: clocks.append(media.get_element().get_by_name("clock")))
+        server.get_mount_points().add_factory("/clock", clock)
+
+        def tick():
+            grey = 20 + 3 * (int(time.time() * 2) % 64)
+            for c in clocks:
+                c.set_property("foreground-color", 0xFF000000 | grey * 0x010101)
+            return True
+        GLib.timeout_add(20, tick)
         server.connect("client-connected", lambda _s, client: client.connect(
             "setup-request", lambda _c, ctx: self.setups.append(ctx.uri.abspath)))
         threads = GstRtspServer.RTSPThreadPool.new()
@@ -132,6 +155,34 @@ async def opened():
 
 async def play(p, url, name="Yard", audio=False):
     await p.load(url, name=name, audio=audio, software=False, volume=0)
+
+
+def test_the_first_picture_makes_no_new_types():
+    """PyGObject makes a type when it is first used, and breaks it when two threads do that at the same moment.
+
+    Then a tile stays black for 10 seconds. It came in one of three starts on a slow processor.
+    """
+    code = """
+import gi, vviewport.gstplayer
+gi.require_version("GstVideo", "1.0")
+from gi.repository import Gst, GstVideo
+def types():  # numbers and choices have a lock
+    real = [vars(getattr(m, "_introspection_module", m)) for m in (Gst, GstVideo)]
+    return {k for m in real for k, v in m.items() if isinstance(v, type) and not issubclass(v, int)}
+Gst.init(None)
+Gst.AllocationParams, Gst.Allocator, Gst.Segment  # only this test uses them
+before = types()
+caps = Gst.Caps.from_string("video/x-raw,format=NV12,width=64,height=32,framerate=30/1,colorimetry=bt709")
+buf = Gst.Buffer.new_allocate(None, 64 * 32 * 3 // 2, None)
+GstVideo.buffer_add_video_meta(buf, 0, GstVideo.VideoFormat.NV12, 64, 32)
+sample = Gst.Sample.new(buf, caps, None, None)
+meta, info = GstVideo.buffer_get_video_meta(sample.get_buffer()), GstVideo.VideoInfo.new_from_caps(sample.get_caps())
+print(meta.stride[0], info.colorimetry.range.value_nick, buf.peek_memory(0).size, caps.get_structure(0).get_name())
+print(sorted(types() - before))
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                         cwd=Path(__file__).parents[1])
+    assert run.stdout.splitlines() == ["64 16-235 3072 video/x-raw", "[]"], run.stdout + run.stderr
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,17 @@
+[Unit]
+Description=Virtual UniFi Protect Viewport
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=vviewport
+Group=vviewport
+WorkingDirectory=/opt/vviewport
+# One memory pool for all threads instead of one per thread
+Environment=MALLOC_ARENA_MAX=1
+ExecStart=/usr/bin/python3 -m vviewport -c /etc/vviewport/config.toml run
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

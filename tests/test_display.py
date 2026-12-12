@@ -28,6 +28,34 @@ def test_budget_blanks_tiles_when_low_is_still_too_much():
     assert all(x.reason == "over decode budget" for x in p if x.channel is None)
 
 
+def wall(layout, width, height, fps=5):
+    """One camera in all tiles, with a stream of this size, and Low with 640x360."""
+    body = configure_body(layout=layout)
+    body["cameras"] = [camera(CAM_A, "A")]
+    body["cameras"][0]["channels"] = [{"id": i, "enabled": True, "width": w, "height": h, "fps": fps}
+                                      for i, (w, h) in enumerate([(width, height), (width, height), (640, 360)])]
+    body["liveview"]["slots"] = [{"cameras": [CAM_A]} for _ in range(layout)]
+    return body
+
+
+def test_the_display_chip_has_room_for_nine_tiles():
+    p = plan(wall(16, 640, 360), 1920, 1080, DisplayConfig(max_tiles=9))
+    assert [x.channel is not None for x in p] == [True] * 9 + [False] * 7
+    assert p[9].reason == "the display chip has room for 9 tiles"
+
+
+def test_pictures_that_are_too_wide_for_the_display_chip_get_smaller():
+    """Nine tiles with 944 pixels are 8,496 in one line. With eight of them on Low it is 6,064."""
+    p = plan(wall(9, 944, 720), 1920, 1080, DisplayConfig(max_line=6144, quality="high"))
+    assert sum(x.channel == 2 for x in p) == 8 and all(x.channel is not None for x in p)
+    # A picture that shrinks to less than two thirds takes only the width of its tile.
+    p = plan(wall(9, 1920, 1080), 1920, 1080, DisplayConfig(max_line=6144, quality="high", decode_budget=0))
+    assert [x.channel for x in p] == [0] * 9
+    p = plan(wall(9, 640, 360), 1920, 1080, DisplayConfig(max_line=3000))
+    assert sum(x.channel is not None for x in p) == 4
+    assert {x.reason for x in p if x.channel is None} == {"all pictures together are too wide for the display chip"}
+
+
 def test_h265_skip():
     body = configure_body(layout=2)
     body["cameras"] = [camera(CAM_A, "A", codec="h265"), camera(CAM_B, "B")]

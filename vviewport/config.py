@@ -48,10 +48,10 @@ class ControllerConfig:
 
 @dataclass
 class DisplayConfig:
-    # Player backend: "mpv" (one mpv window per tile), "window" (one macOS window for all tiles, GStreamer)
-    # or "log" (prints what it would play).
+    # "kms" (the whole screen of a Raspberry Pi, without a desktop), "window" (one macOS window for all tiles),
+    # "mpv" (one mpv window per tile on an X server) or "log" (prints what it would play).
     backend: str = "mpv"
-    # Screen size in pixels. 0 means ask xrandr/xdpyinfo, then fall back to 1920x1080.
+    # Screen size in pixels. 0 means ask xrandr/xdpyinfo, then fall back to 1920x1080. "kms" always asks the screen.
     width: int = 0
     height: int = 0
     # Which Protect stream to ask for: "auto" (by tile size and decode budget), "high", "medium" or "low".
@@ -62,6 +62,10 @@ class DisplayConfig:
     # Largest stream (width x height) the decoder can take. Pi 3 hardware H.264 stops at 1920x1088.
     # 0 means no limit (Pi 5, x86).
     max_stream_pixels: int = 1920 * 1088
+    # What the display chip can show: tiles, and pixels in one line of all camera pictures together. 0 means no limit.
+    # "kms" sets both.
+    max_tiles: int = 0
+    max_line: int = 0
     # What to do with H.265 cameras: "software" (CPU decode, slow on a Pi 3), "skip" (leave blank),
     # or "hardware" (Pi 4/5 and most x86 boxes).
     h265: str = "software"

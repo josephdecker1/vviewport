@@ -20,16 +20,16 @@ log_level = "INFO"
 # announce_port = 10001
 
 [display]
-backend = "mpv"           # "log" = no video, just log what would play (dry run)
-# width = 0               # 0 = read from the screen
+backend = "mpv"           # "kms" = Raspberry Pi without a desktop. "mpv" = X server. "log" = no video, dry run
+# width = 0               # 0 = read from the screen. "kms" always reads it from the screen.
 # height = 0
 quality = "auto"          # "auto", "high", "medium" or "low"
 decode_budget = 62208000  # pixels per second, 1920*1080*30. Pi 3 hardware H.264 limit.
 max_stream_pixels = 2088960  # 1920*1088. Pi 3 decoder size limit. 0 = no limit (Pi 5, x86).
-h265 = "skip"             # "software", "skip" or "hardware". Pi 3 has no H.265 decoder.
+h265 = "skip"             # "software", "skip" or "hardware". "hardware" only works with "mpv".
 show_names = true
 gap = 2
-hwdec = "v4l2m2m-copy"    # Pi 3. Pi 4: "drm" or "v4l2m2m-copy". x86 Intel: "vaapi". Unsure: "auto-copy".
+hwdec = "auto-copy"       # only for "mpv". Raspberry Pi: "v4l2m2m-copy". x86 Intel: "vaapi".
 # mpv_args = []           # extra mpv options, for example ["--vo=gpu"]
 
 [api]                     # only for mode = "api"

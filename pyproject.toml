@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vviewport"
 version = "0.1.0"
-description = "Virtual UniFi Protect Viewport: be adopted by Protect and show its live view with mpv"
+description = "Virtual UniFi Protect Viewport: be adopted by Protect and show its live view"
 requires-python = ">=3.11"
 dependencies = ["aiohttp>=3.8", "cryptography>=38"]
 

@@ -15,10 +15,19 @@ os.environ.setdefault("GIO_USE_PROXY_RESOLVER", "dummy")  # the console is on th
 
 import gi  # noqa: E402
 
-gi.require_version("Gst", "1.0")
-from gi.repository import Gst  # noqa: E402
+for name in ("Gst", "GstVideo"):
+    gi.require_version(name, "1.0")
+from gi.repository import Gst, GstVideo  # noqa: E402
 
 from .layouts import Tile  # noqa: E402
+
+# PyGObject makes a type when it is first used. When two tiles start at the same moment, it makes the type twice, and
+# one of them fails. So make the types that the GStreamer threads use here, before there are threads.
+for name in ("Bin", "Buffer", "BufferPool", "Caps", "Element", "GhostPad", "MapInfo", "Memory", "Pad", "Query", "Sample",
+             "Structure"):
+    getattr(Gst, name)
+for name in ("VideoColorimetry", "VideoInfo", "VideoMeta"):
+    getattr(GstVideo, name)
 
 LOG = logging.getLogger(__name__)
 
