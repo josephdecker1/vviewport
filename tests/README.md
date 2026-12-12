@@ -19,16 +19,18 @@
    place of the firmware. It gives the H.264 to a Python program, which decodes it with GStreamer and gives the picture back.
    For the story `slow` it takes a fixed time for each picture, and has room for 300 pictures that wait.
 
-Both are in `tests/pi-chips/`, for Debian 13 with kernel 7.3 from trixie-backports. The driver sources are fixed to one
-commit of the Raspberry Pi kernel for 7.3. When trixie-backports moves to a newer kernel, `setup.sh` and `build.sh` stop and
-say so.
+Both are in `tests/pi-chips/`, for Debian 13 with kernel 7.3.4 from trixie-backports. trixie-backports keeps only its newest
+kernel, so `setup.sh` takes 7.3.4 from snapshot.debian.org, and `build.sh` takes the driver sources from one commit of the
+Raspberry Pi kernel for 7.3. Both stop with a message on any other kernel.
 
 - On a Mac or Linux computer with [Lima](https://lima-vm.io): `tests/pi-chips/lima.sh`. The first run makes a VM called
   `vvp-pi`, installs the kernel, builds both drivers and runs `test_piscreen.py` in it. On an M1 that took 6 minutes after
   the Debian image was downloaded. Later runs copy this checkout into the VM, build and load the drivers again if their
   files changed, and run the test. Remove the VM with `limactl delete -f vvp-pi`.
-- On a Debian 13 computer or VM of your own, as root: `tests/pi-chips/setup.sh`, restart, `tests/pi-chips/build.sh`,
+- On a Debian 13 VM of your own, as root: `tests/pi-chips/setup.sh`, restart, `tests/pi-chips/build.sh`,
   `tests/pi-chips/load.sh` (again after each restart and each build), then `python3 -m pytest tests/test_piscreen.py`.
+  Use a VM. On a real computer `vvplay` takes its graphics card instead of the virtual display, and Secure Boot refuses the
+  drivers, because they are not signed.
 
 `tests/pi-chips/codec/fakefw.c`, `codec/fake_bus.h` and `vkms-like-vc4.py` are GPL-2.0, because they build into or change Linux kernel
 drivers. The rest of this repository is Apache-2.0. See `NOTICE`.

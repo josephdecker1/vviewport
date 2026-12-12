@@ -10,7 +10,7 @@ if [ -f "$P" ]; then
 fi
 rmmod bcm2835-codec vkms 2>/dev/null || true
 for m in bcm2835_codec vkms; do
-  [ ! -d /sys/module/$m ] || { echo "$m is still loaded: a program still uses it (lsof /dev/dri/* /dev/video*)" >&2; exit 1; }
+  [ ! -d /sys/module/$m ] || { echo "$m is still loaded: a program still uses it (lsof /dev/fakefw /dev/dri/* /dev/video*)" >&2; exit 1; }
 done
 modprobe -a drm_client_lib drm_kms_helper drm_shmem_helper v4l2-mem2mem videobuf2-dma-contig 2>/dev/null || true
 insmod gpu/drm/vkms/vkms.ko enable_overlay=1 enable_writeback=1 enable_cursor=1

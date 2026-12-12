@@ -27,5 +27,5 @@ if ! in_vm sudo sh -c 'bash /opt/vvp/tests/pi-chips/sources.sh | cmp -s - /opt/p
   in_vm sudo bash /opt/vvp/tests/pi-chips/build.sh
   in_vm sudo bash /opt/vvp/tests/pi-chips/load.sh
 fi
-in_vm test -d /sys/module/vkms || in_vm sudo bash /opt/vvp/tests/pi-chips/load.sh
+in_vm sh -c 'test -d /sys/module/vkms && test -d /sys/module/bcm2835_codec' || in_vm sudo bash /opt/vvp/tests/pi-chips/load.sh
 in_vm sudo sh -c 'cd /opt/vvp && exec python3 -m pytest -v -p no:cacheprovider tests/test_piscreen.py "$@"' sh "$@"
