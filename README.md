@@ -83,8 +83,9 @@ There are three ways to show them (`[display] backend`):
 - With `kms` and `quality = "auto"`, room that is left in the decoder goes to sharper pictures: a small tile gets its
   camera's next larger stream, the cheapest step first. The small streams of UniFi cameras carry little data (0.2 Mbit/s for
   the 480x360 of a G4 Doorbell Pro, against 1.2 Mbit/s for its 960x720), so the larger stream shrunk into the tile looks
-  sharper. This fills the decoder to 90 % of `decode_budget` at most: a Pi Zero W kept every camera at full rate at 89 %,
-  and nobody has measured more. The display chip must read the larger picture at every refresh, and the Linux driver
+  sharper. This fills the decoder to 90 % of `decode_budget` at most: a Pi Zero W kept every camera at full rate at 89 % by
+  this count, which was 83 % in fact, because one camera sends 15 pictures a second where Protect lists 30. Nobody has
+  measured more. The display chip must read the larger picture at every refresh, and the Linux driver
   refuses a screen that needs more than 1.5 GiB a second, so vviewport counts that too, the way the driver does.
   `sharpen = false` turns it off.
 - An offline camera keeps its tile and takes no room from the others. When its stream starts again, or Protect says on its

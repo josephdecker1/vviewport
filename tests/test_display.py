@@ -284,3 +284,13 @@ def test_every_limit_holds_after_the_steps_down():
     assert all(x.channel is not None for x in p)
     assert sum(membus_cost(x, cams, 60) for x in p) <= cfg.max_membus
     assert sum(line_cost(x, cams) for x in p) <= cfg.max_line
+
+
+@pytest.mark.asyncio
+async def test_the_mac_does_not_take_a_started_player_for_a_camera_that_answered():
+    """The Mac players return from load before the camera answers, so a tile there says nothing about the camera."""
+    w = Wall(DisplayConfig(), 1920, 1080, lambda tile: Quiet(), answer)
+    await w.apply(home())
+    await asyncio.sleep(0.1)
+    assert w.cameras["c2"]["isConnected"] is False
+    await w.clear()
