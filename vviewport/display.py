@@ -19,6 +19,9 @@ LOG = logging.getLogger(__name__)
 
 QUALITY_CHANNEL = {"high": 0, "medium": 1, "low": 2}
 SOFTWARE_COST = 4  # software decode of a frame costs about this many hardware frames on a Pi
+# Sharper pictures fill the decoder up to this share of decode_budget. A Pi Zero W kept every camera at full rate at 89 %
+# (2026-12-11, decoder delay 13 to 16 ms). Nobody measured more, so a view only reaches 100 % by its own streams.
+SHARPEN_SHARE = 0.9
 MOTION_DWELL = 3.0  # seconds before a motion slot may switch again (spec: 3 s timeout)
 
 Resolver = Callable[[str, int], Awaitable[str]]
@@ -112,7 +115,7 @@ def plan(configure: dict, width: int, height: int, cfg: DisplayConfig) -> list[T
         p.channel = _first_channel(p, cams, cfg)
         out.append(p)
     _fit_budget(out, cams, cfg)
-    if cfg.sharpen:
+    if cfg.sharpen and cfg.max_membus and cfg.quality.lower() == "auto":  # only kms knows the display chip's limit
         _sharpen(out, cams, cfg)
     return out
 
@@ -204,8 +207,10 @@ def _limits(cfg: DisplayConfig) -> tuple:
 def _sharpen(plans: list[TilePlan], cams: dict, cfg: DisplayConfig) -> None:
     """Room that is left goes to sharper pictures, the cheapest step first: a tile gets its next larger stream while
     every limit still holds. The small streams of UniFi cameras carry little data (0.2 and 0.3 Mbit/s on the Doorbell
-    and the C1 of 2026-12-11), so a larger stream shrunk into the tile looks sharper."""
-    limits = _limits(cfg)
+    and the C1 of 2026-12-11), so a larger stream shrunk into the tile looks sharper. The decoder fills only to
+    SHARPEN_SHARE of its budget."""
+    (budget, cost, reason), *others = _limits(cfg)
+    limits = ((budget * SHARPEN_SHARE, cost, reason), *others)
     while True:
         steps = []
         for p in plans:
@@ -234,18 +239,25 @@ def _fit_budget(plans: list[TilePlan], cams: dict, cfg: DisplayConfig) -> None:
         p.channel = None
         p.reason = f"the display chip has room for {cfg.max_tiles} tiles"
         LOG.warning("Tile %d left blank: %s", p.tile.index + 1, p.reason)
-    for budget, cost, reason in _limits(cfg):
-        while budget and sum(cost(p, cams) for p in plans) > budget:
-            live = [p for p in plans if p.channel is not None]
-            # Costliest first; between equals, the smallest tile on screen loses quality first.
-            # With nothing left to downgrade, it goes blank.
-            p = max([p for p in live if p.channel < 2] or live, key=lambda x: (cost(x, cams), -x.tile.w * x.tile.h))
-            if p.channel < 2:
-                p.channel += 1
-                continue
-            p.channel = None
-            p.reason = reason
-            LOG.warning("Tile %d left blank: %s", p.tile.index + 1, reason)
+    # A step down for one limit can cost more of another: a picture that the display chip shrinks to less than two
+    # thirds takes only the width of its tile in each line, a smaller one its own width. So go round until all hold.
+    # Each step lowers a tile or leaves it blank, so this ends.
+    again = True
+    while again:
+        again = False
+        for budget, cost, reason in _limits(cfg):
+            while budget and sum(cost(p, cams) for p in plans) > budget:
+                again = True
+                live = [p for p in plans if p.channel is not None]
+                # Costliest first; between equals, the smallest tile on screen loses quality first.
+                # With nothing left to downgrade, it goes blank.
+                p = max([p for p in live if p.channel < 2] or live, key=lambda x: (cost(x, cams), -x.tile.w * x.tile.h))
+                if p.channel < 2:
+                    p.channel += 1
+                    continue
+                p.channel = None
+                p.reason = reason
+                LOG.warning("Tile %d left blank: %s", p.tile.index + 1, reason)
 
 
 # ---------------------------------------------------------------------------- runtime
@@ -320,6 +332,8 @@ class TileRunner:
                 self._move_on(failures)
                 await asyncio.sleep(min(30, 2 * failures))
                 continue
+            if not _online(info):  # it answered, so it is back, also when Protect does not say so
+                self.wall.camera_update(cam, {"isConnected": True})
             started = time.monotonic()
             ended = asyncio.create_task(self.player.ended())
             waiters = {ended, asyncio.create_task(self.motion.wait())}

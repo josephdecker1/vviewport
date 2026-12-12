@@ -5,7 +5,7 @@ import pytest
 from vviewport import piscreen
 from vviewport.apisource import ProtectApi
 from vviewport.config import ApiSourceConfig, DisplayConfig
-from vviewport.display import TilePlan, Wall, membus_cost, plan
+from vviewport.display import TilePlan, Wall, line_cost, membus_cost, plan
 from vviewport.layouts import Tile
 from vviewport.mgmt import reorder_hosts
 
@@ -161,7 +161,7 @@ def test_sharper_streams_stop_where_the_display_chip_could_not_read_them_in_time
     cams = {c["id"]: c for c in body["cameras"]}
     assert 0 < sum(x.channel < 2 for x in p) < 9
     assert sum(membus_cost(x, cams, 60) for x in p) <= cfg.max_membus
-    cfg.max_membus = 0
+    cfg.max_membus = 10 ** 12  # no real limit
     assert [x.channel for x in plan(body, 1920, 1080, cfg)] == [0] * 9
 
 
@@ -173,35 +173,75 @@ def test_vvplay_says_the_refresh_of_the_screen():
 
 
 class Quiet:
-    """A player whose stream never ends."""
-    async def open(self): pass
-    async def load(self, url, **kw): pass
+    """A player whose stream never ends. It gets no answer from a camera in `dead`. `open` counts its open players."""
+    def __init__(self, dead=(), open_=None):
+        self.dead, self.open_ = dead, open_ if open_ is not None else []
+    async def open(self): self.open_.append(self)
+    async def load(self, url, **kw):
+        if url.split("/")[3] in self.dead:
+            raise OSError("no answer in 10 seconds")
     async def ended(self): await asyncio.Event().wait()
     async def set_volume(self, volume): pass
-    async def close(self): pass
+    async def close(self):
+        if self in self.open_:
+            self.open_.remove(self)
 
 
 async def answer(cam, channel):
     return f"rtsp://camera/{cam}/{channel}"
 
 
+async def until(check, seconds=5.0):
+    for _ in range(int(seconds / 0.01)):
+        if check():
+            return True
+        await asyncio.sleep(0.01)
+    return check()
+
+
 @pytest.mark.asyncio
-async def test_cameras_that_come_back_take_their_room_back():
-    """A camera that comes or goes changes the room in the decoder. With C2 back the decoder is exactly full, and the
-    Doorbell keeps its sharper stream. With Wyze 2 back too, it gets its small one. When C2 goes again, the
-    Doorbell is sharp again."""
-    w = Wall(pi(), 1920, 1080, lambda tile: Quiet(), answer)
+async def test_cameras_that_come_and_go_move_the_room_in_the_decoder():
+    """Protect says isConnected on the updates channel. With C2 back the decoder would be full, more than the 89 % that
+    was measured, so the Doorbell gets its small stream. When C2 goes again, the Doorbell is sharp again."""
+    dead = {"c2", "back"}
+    w = Wall(pi(), 1920, 1080, lambda tile: Quiet(dead), answer)
     await w.apply(home())
     channels = lambda: [x.channel for x in w.plans]  # noqa: E731
     assert channels() == [1, 2, 1, None, 2, 2]
-    for cam, connected, want in (("c2", True, [1, 2, 1, None, 2, 2]), ("back", True, [1, 2, 2, None, 2, 2]),
-                                 ("c2", False, [1, 2, 1, None, 2, 2])):
+    for cam, connected, want in (("c2", True, [1, 2, 2, None, 2, 2]), ("c2", False, [1, 2, 1, None, 2, 2]),
+                                 ("back", True, [1, 2, 2, None, 2, 2])):
         w.camera_update(cam, {"isConnected": connected})
-        for _ in range(100):
-            await asyncio.sleep(0.01)
-            if channels() == want and w.cameras[cam]["isConnected"] is connected:
-                break
-        assert channels() == want, cam
+        assert await until(lambda: channels() == want and w.cameras[cam]["isConnected"] is connected), cam
+    await w.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_camera_whose_stream_starts_is_back_without_a_word_from_protect():
+    """Nobody has seen Protect say that a camera is back. The tile knows it when the camera answers."""
+    dead = {"c2", "back"}
+    w = Wall(pi(), 1920, 1080, lambda tile: Quiet(dead), answer)
+    await w.apply(home())
+    assert [x.channel for x in w.plans] == [1, 2, 1, None, 2, 2]
+    dead.discard("c2")  # the tile tries again after 2 seconds
+    assert await until(lambda: [x.channel for x in w.plans] == [1, 2, 2, None, 2, 2])
+    assert w.cameras["c2"]["isConnected"] is True
+    await w.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_new_view_from_protect_wins_over_a_plan_that_waits():
+    """A camera update plans the tiles again a moment later. A view that Protect sends in that moment is not undone,
+    and no tile plays twice."""
+    open_ = []
+    w = Wall(pi(), 1920, 1080, lambda tile: Quiet({"c2", "back"}, open_), answer)
+    await w.apply(home())
+    w.camera_update("base", {"isConnected": False})
+    one = home()
+    one["liveview"].update(layout=1, slots=[{"cameras": ["door"]}])
+    await w.apply(one)
+    await asyncio.sleep(0.2)
+    assert [(x.cameras, x.channel) for x in w.plans] == [(["door"], 0)]
+    assert len(w.runners) == 1 and len(open_) == 1
     await w.clear()
 
 
@@ -220,7 +260,27 @@ def test_offline_cameras_take_no_line_memory():
 
 
 def test_the_cheapest_step_comes_first_so_more_tiles_get_sharper():
-    """With both Wyze cameras offline the decoder has room for either the Doorbell (+15.6 million pixels a second) or
-    C2 (+20.7 million), not both. The cheaper step goes first."""
-    p = plan(home(offline=("Wyze 1", "Wyze 2")), 1920, 1080, pi())
+    """With both Wyze cameras offline and a budget of 70 million pixels a second, the decoder has room for either the
+    Doorbell (+15.6 million) or C2 (+20.7 million), not both. The cheaper step goes first."""
+    p = plan(home(offline=("Wyze 1", "Wyze 2")), 1920, 1080, pi(decode_budget=70_000_000))
     assert [x.channel for x in p] == [1, 2, 1, None, 2, 2]
+
+
+def test_a_chosen_quality_and_sharpen_false_stay_as_they_are():
+    assert [x.channel for x in plan(home(), 1920, 1080, pi(quality="low"))] == [2, 2, 2, None, 2, 2]
+    assert [x.channel for x in plan(home(), 1920, 1080, pi(sharpen=False))] == [1, 2, 2, None, 2, 2]
+
+
+def test_every_limit_holds_after_the_steps_down():
+    """quality "high" on nine tiles of a camera with 2 pictures a second. The display chip cannot read nine 1920x1080
+    pictures in time. A 944x708 picture shrinks less than to two thirds, so it takes its own width of line memory, and
+    nine are too wide. The tiles step down until both limits hold."""
+    body = wall(9, 1920, 1080, fps=2)
+    for ch, (w, h) in zip(body["cameras"][0]["channels"], [(1920, 1080), (944, 708), (640, 360)]):
+        ch.update(width=w, height=h)
+    cfg = pi(quality="high")
+    cams = {c["id"]: c for c in body["cameras"]}
+    p = plan(body, 1920, 1080, cfg)
+    assert all(x.channel is not None for x in p)
+    assert sum(membus_cost(x, cams, 60) for x in p) <= cfg.max_membus
+    assert sum(line_cost(x, cams) for x in p) <= cfg.max_line

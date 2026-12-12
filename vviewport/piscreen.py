@@ -36,10 +36,9 @@ NAME_ROWS = 32  # a name is at most 24 rows of 2 bytes, as wide as its tile
 
 def limits(display, tiles: int, hz: int) -> None:
     """What the display chip of a Pi 0 to 3 can show, for the screen that vvplay found. The names keep their share of
-    MEMBUS. The room that is left goes to sharper pictures."""
+    MEMBUS."""
     display.max_tiles, display.max_line, display.refresh = tiles, LINE, hz
     display.max_membus = MEMBUS - tiles * display.width * NAME_ROWS * 2 * hz
-    display.sharpen = True
 
 
 class Font:
