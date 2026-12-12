@@ -20,7 +20,7 @@ LOG = logging.getLogger(__name__)
 QUALITY_CHANNEL = {"high": 0, "medium": 1, "low": 2}
 SOFTWARE_COST = 4  # software decode of a frame costs about this many hardware frames on a Pi
 # Sharper pictures fill the decoder up to this share of decode_budget. A Pi Zero W kept every camera at full rate
-# at 89 % by this count (2026-12-11, decoder delay 13 to 17 ms). Its real load was 83 %: Wyze 1 sends
+# at 89 % by this count (2026-12-11, decoder delay 13 to 17 ms). Its real load was 83 %: a Wyze camera sends
 # 15 pictures a second where Protect lists 30. Nobody measured more, so a view only reaches 100 % by its own streams.
 SHARPEN_SHARE = 0.9
 MOTION_DWELL = 3.0  # seconds before a motion slot may switch again (spec: 3 s timeout)

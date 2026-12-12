@@ -19,9 +19,16 @@
    place of the firmware. It gives the H.264 to a Python program, which decodes it with GStreamer and gives the picture back.
    For the story `slow` it takes a fixed time for each picture, and has room for 300 pictures that wait.
 
-The scripts that build both for a Debian kernel are not in this repository. They are in a private folder, in
-`scripts/oneoff/2026-12-10-vvp-vvplay`.
+Both are in `pi-chips/`, for Debian 13 with the kernel from trixie-backports (checked with kernel 7.3):
 
-What this cannot show: how fast the real chips are, how many pictures wait in the real decoder, how many decoders the firmware
-gives, and the colors on a real screen. A real Pi Zero W played three cameras on 2026-12-11. The README has its processor time,
-memory and decoder delay. How many decoders the firmware gives, and the colors on a real screen, are still unchecked.
+- On a Mac or Linux computer with [Lima](https://lima-vm.io): `tests/pi-chips/lima.sh`. The first run makes a VM called `vvp-pi`,
+  installs the kernel, builds both drivers and runs `test_piscreen.py` in it. On an M1 that took 6 minutes after the Debian
+  image was downloaded. Later runs copy this checkout into the VM and run the test again. Remove the VM with `limactl delete -f vvp-pi`.
+- On a Debian 13 computer or VM of your own, as root: `pi-chips/setup.sh`, restart, `pi-chips/build.sh`, `pi-chips/load.sh`
+  (again after each restart), then `python3 -m pytest tests/test_piscreen.py`.
+
+The files in `pi-chips/` are GPL-2.0, because they build into the Linux kernel. The rest of this repository is Apache-2.0.
+
+What this cannot show: how fast the real chips are, how many pictures wait in the real decoder, and how many decoders the
+firmware gives. A real Pi Zero W played three cameras with the right colors on 2026-12-11. The README has its processor time,
+memory and decoder delay. How many decoders the firmware gives is still unchecked.

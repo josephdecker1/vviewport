@@ -1,4 +1,9 @@
 vviewport: virtual UniFi Protect Viewport
+Copyright 2026 Joseph Decker. Licensed under the Apache License 2.0 (LICENSE), except tests/pi-chips/.
+
+tests/pi-chips/ is GPL-2.0. Its files build into the Linux kernel, or change kernel code: the kernel's vkms driver and the
+bcm2835-codec driver of the Raspberry Pi kernel (https://github.com/raspberrypi/linux), which build.sh downloads. No kernel
+file is stored in this repository. vkms-like-vc4.py quotes the short pieces of vkms that it changes.
 
 Protocol facts (message names, field names, header names, port numbers, discovery field order and
 the two captured discovery frames used as test data in tests/test_discovery.py) come from the

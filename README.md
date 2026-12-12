@@ -7,8 +7,9 @@ to it in Protect on the attached screen.
 **Status: works against one real Protect console.** On 2026-12-09 a UDM Pro (UniFi OS 6.0.19)
 adopted vviewport running on an M1 Mac. Three H.264 cameras played without sound, within 1 second of real
 time after 4.5 minutes. After a restart it reconnected without a new adoption. Another live view showed up without
-a restart. Not tested yet: removal, cycling by time or motion, the one-tile layout with sound, a dropped connection,
-H.265 from a real camera, and a Raspberry Pi. The Pi version is tested with virtual chips only.
+a restart. On 2026-12-11 a Raspberry Pi Zero W ran it against the same console: adopted, three cameras at full rate,
+with the right colors. Not tested yet: removal, cycling by time or motion, the one-tile layout with sound, a dropped
+connection, H.265 from a real camera, a Raspberry Pi 3, and any other console or Protect version.
 The test plan is below.
 
 If adoption does not work, there is a fallback mode (`mode = "api"`) that does not need adoption.
@@ -57,7 +58,7 @@ There are three ways to show them (`[display] backend`):
 | Adoption API and logins | From the spec. Checked against the fake Protect. |
 | Control channel headers and messages | From the spec. Checked against the fake Protect. |
 | The X and mpv version runs on Raspberry Pi OS Bookworm's own packages | Checked with the same versions (Python 3.11, aiohttp 3.8.4, cryptography 38) on x86. Not run on a Pi. |
-| The Pi's screen (`kms`) | Checked on a virtual display and a virtual decoder, by reading the screen back pixel by pixel: nine tiles with names, the place and the size of each picture, the colors of seven kinds of cameras, an offline camera, a lost connection, 60 live view changes, and a display without room for all tiles. The decoder's driver was the real one of the Pi. See `tests/README.md`. On a real Pi Zero W on 2026-12-11: adopted, three cameras played, with the processor time, memory and decoder delay under "Limits". Unchecked: how many cameras the real chips can do at once, and the sound through HDMI. |
+| The Pi's screen (`kms`) | Checked on a virtual display and a virtual decoder, by reading the screen back pixel by pixel: nine tiles with names, the place and the size of each picture, the colors of seven kinds of cameras, an offline camera, a lost connection, 60 live view changes, and a display without room for all tiles. The decoder's driver was the real one of the Pi. See `tests/README.md`. On a real Pi Zero W on 2026-12-11: adopted, three cameras played with the right colors, with the processor time, memory and decoder delay under "Limits". Unchecked: how many cameras the real chips can do at once, and the sound through HDMI. |
 | mpv tile windows and control | Checked on a virtual X screen with mpv 0.37. Bookworm has mpv 0.35. Not run on a Pi. |
 | When the device counts itself as adopted | Checked on a UDM Pro. No adoption loop. vviewport switches to "adopted" when the first `configure` arrives. After that it reconnects with `x-adopted: true` and no token, as the captures show. |
 | Asking for Medium or Low streams (channel 1 or 2) | Medium checked on a UDM Pro. Low is not tested. If Protect refuses, vviewport falls back to channel 0. |
@@ -246,6 +247,7 @@ it in Protect, not by assigning it to the device.
 | `player/vvplay.c`, `player/stream.h` | The C program that shows the cameras on a Raspberry Pi |
 | `vviewport/apisource.py` | Fallback mode |
 | `tests/` | Tests, including a fake Protect that adopts the device end to end |
+| `tests/pi-chips/` | A virtual display and decoder that behave like a Pi's, to test `vvplay` without a Pi |
 | `deploy/` | Install script, systemd units, X session, example config |
 
 Run the tests with `python3 -m pytest` after `uv pip install -e ".[test]"`. With `.[mac,test]` the tests also play
@@ -254,4 +256,5 @@ window, almost invisible and with no Dock icon, so keep the screen on. `tests/RE
 
 ## License
 
-No license is chosen yet. Pick one before you share the code. See `NOTICE` for what came from where.
+Apache License 2.0, see `LICENSE`. The test drivers in `tests/pi-chips/` are GPL-2.0, because they build into the
+Linux kernel. See `NOTICE` for what came from where.
