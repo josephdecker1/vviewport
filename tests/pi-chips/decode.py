@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 """The decoder behind fakefw.c: takes the H.264 that the Pi's driver sent to the "firmware", decodes it, gives NV12 back."""
 import os
 import struct

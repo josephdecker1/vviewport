@@ -256,5 +256,5 @@ window, almost invisible and with no Dock icon, so keep the screen on. `tests/RE
 
 ## License
 
-Apache License 2.0, see `LICENSE`. The test drivers in `tests/pi-chips/` are GPL-2.0, because they build into the
-Linux kernel. See `NOTICE` for what came from where.
+Apache License 2.0, see `LICENSE`. Three files of the test drivers in `tests/pi-chips/` are GPL-2.0, because they
+build into or change Linux kernel drivers. See `NOTICE` for which, and for what came from where.

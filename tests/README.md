@@ -19,15 +19,19 @@
    place of the firmware. It gives the H.264 to a Python program, which decodes it with GStreamer and gives the picture back.
    For the story `slow` it takes a fixed time for each picture, and has room for 300 pictures that wait.
 
-Both are in `pi-chips/`, for Debian 13 with the kernel from trixie-backports (checked with kernel 7.3):
+Both are in `tests/pi-chips/`, for Debian 13 with kernel 7.3 from trixie-backports. The driver sources are fixed to one
+commit of the Raspberry Pi kernel for 7.3. When trixie-backports moves to a newer kernel, `setup.sh` and `build.sh` stop and
+say so.
 
-- On a Mac or Linux computer with [Lima](https://lima-vm.io): `tests/pi-chips/lima.sh`. The first run makes a VM called `vvp-pi`,
-  installs the kernel, builds both drivers and runs `test_piscreen.py` in it. On an M1 that took 6 minutes after the Debian
-  image was downloaded. Later runs copy this checkout into the VM and run the test again. Remove the VM with `limactl delete -f vvp-pi`.
-- On a Debian 13 computer or VM of your own, as root: `pi-chips/setup.sh`, restart, `pi-chips/build.sh`, `pi-chips/load.sh`
-  (again after each restart), then `python3 -m pytest tests/test_piscreen.py`.
+- On a Mac or Linux computer with [Lima](https://lima-vm.io): `tests/pi-chips/lima.sh`. The first run makes a VM called
+  `vvp-pi`, installs the kernel, builds both drivers and runs `test_piscreen.py` in it. On an M1 that took 6 minutes after
+  the Debian image was downloaded. Later runs copy this checkout into the VM, build and load the drivers again if their
+  files changed, and run the test. Remove the VM with `limactl delete -f vvp-pi`.
+- On a Debian 13 computer or VM of your own, as root: `tests/pi-chips/setup.sh`, restart, `tests/pi-chips/build.sh`,
+  `tests/pi-chips/load.sh` (again after each restart and each build), then `python3 -m pytest tests/test_piscreen.py`.
 
-The files in `pi-chips/` are GPL-2.0, because they build into the Linux kernel. The rest of this repository is Apache-2.0.
+`tests/pi-chips/codec/fakefw.c`, `codec/fake_bus.h` and `vkms-like-vc4.py` are GPL-2.0, because they build into or change Linux kernel
+drivers. The rest of this repository is Apache-2.0. See `NOTICE`.
 
 What this cannot show: how fast the real chips are, how many pictures wait in the real decoder, and how many decoders the
 firmware gives. A real Pi Zero W played three cameras with the right colors on 2026-12-11. The README has its processor time,

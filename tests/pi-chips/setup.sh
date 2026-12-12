@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: GPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 # As root on Debian 13 (trixie): the kernel from trixie-backports and the packages that test_piscreen.py needs.
 # Restart the computer after it, so that the new kernel runs. Then build.sh.
 set -euo pipefail
@@ -21,4 +21,8 @@ C=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'linux-image-*cloud*' 2>
 [ -z "$C" ] || apt-get purge -y -qq $C
 N=$(ls /boot/vmlinuz-* | grep -v cloud | sort -V | tail -1)
 [ "$(ls /boot/vmlinuz-* | sort -V | tail -1)" = "$N" ] || { echo "a cloud kernel would still start first" >&2; exit 1; }
+case $N in
+  */vmlinuz-7.3.*) ;;
+  *) echo "trixie-backports now has $N. The drivers are checked with kernel 7.3 only, so build.sh will stop." >&2; exit 1 ;;
+esac
 echo "Installed kernel: $N. Restart, then run build.sh."
