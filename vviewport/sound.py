@@ -28,7 +28,8 @@ def main(sink: str = SINK) -> int:
     Gst.init(None)
     # avdec_aac_fixed needs no floating point. On a Pi Zero that counts.
     decoder = next(d for d in ("avdec_aac_fixed", "avdec_aac") if Gst.ElementFactory.find(d))
-    pipe = Gst.parse_launch(f"rtspsrc name=src protocols=tcp latency=100 ! rtpmp4gdepay ! aacparse ! {decoder} ! audioconvert ! "
+    # 300 ms, as long as vvplay holds each picture (HOLD), so that sound and picture stay together.
+    pipe = Gst.parse_launch(f"rtspsrc name=src protocols=tcp latency=300 ! rtpmp4gdepay ! aacparse ! {decoder} ! audioconvert ! "
                             f"audioresample ! volume name=vol ! {sink} sync=false")
     src, vol, bus = pipe.get_by_name("src"), pipe.get_by_name("vol"), pipe.get_bus()
     src.connect("select-stream", _only_sound)

@@ -23,4 +23,5 @@ The scripts that build both for a Debian kernel are not in this repository. They
 `scripts/oneoff/2026-12-10-vvp-vvplay`.
 
 What this cannot show: how fast the real chips are, how many pictures wait in the real decoder, how many decoders the firmware
-gives, and the colors on a real screen.
+gives, and the colors on a real screen. A real Pi Zero W played three cameras on 2026-12-11. The README has its processor time,
+memory and decoder delay. How many decoders the firmware gives, and the colors on a real screen, are still unchecked.
