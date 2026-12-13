@@ -38,6 +38,7 @@ user instead.
 - [How it works](docs/how-it-works.md), from discovery to video, and where the protocol facts come from
 - [Security notes](docs/security-notes.md), and how to report a security problem in the [security policy](docs/SECURITY.md)
 - [Development](docs/development.md), with the source files and how to run the tests
+- [Contributing](docs/CONTRIBUTING.md), for reports from your setup and pull requests
 
 ## License
 
