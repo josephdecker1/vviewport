@@ -42,7 +42,7 @@ class ControllerConfig:
     host: str = ""
     allowed_peers: list = field(default_factory=list)
     # Optional cross-VLAN help, copied from Keystone's idea: send unsolicited discovery packets to
-    # Protect's UDP discovery socket. 0 turns it off. See README.
+    # Protect's UDP discovery socket. 0 turns it off. See docs/status.md.
     announce_port: int = 0
 
 
