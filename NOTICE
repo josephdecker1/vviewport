@@ -1,9 +1,17 @@
 vviewport: virtual UniFi Protect Viewport
+Copyright 2026 Joseph Decker. Licensed under the Apache License 2.0 (LICENSE), except three test files.
+
+Three files are GPL-2.0, the license of the Linux kernel:
+- tests/pi-chips/codec/fakefw.c and tests/pi-chips/codec/fake_bus.h compile into one kernel module with the bcm2835-codec
+  driver of the Raspberry Pi kernel (https://github.com/raspberrypi/linux).
+- tests/pi-chips/vkms-like-vc4.py changes the kernel's vkms driver, and quotes the short pieces of it that it changes.
+build.sh downloads both drivers. No kernel file is stored in this repository. Each file says its license in its first lines.
 
 Protocol facts (message names, field names, header names, port numbers, discovery field order and
 the two captured discovery frames used as test data in tests/test_discovery.py) come from the
 written specification in Silvenga/unifi-viewport-sdk (https://github.com/Silvenga/unifi-viewport-sdk,
-spec/*.md). That project's code is AGPL-3.0. None of its code is copied here.
+spec/*.md). That project, its specification included, is AGPL-3.0. None of its code is copied here.
+The two discovery frames are bytes that a real Viewport sent, as printed in that specification.
 
 The connection approach (aiohttp WebSocket client with a self-signed client certificate and a
 pinned controller certificate, discovery responder, unicast announce option) follows

@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "vviewport"
 version = "0.1.0"
 description = "Virtual UniFi Protect Viewport: be adopted by Protect and show its live view"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 dependencies = ["aiohttp>=3.8", "cryptography>=38"]
 
