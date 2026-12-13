@@ -36,5 +36,5 @@ Raspberry Pi kernel for 7.3. Both stop with a message on any other kernel.
 drivers. The rest of this repository is Apache-2.0. See `NOTICE`.
 
 What this cannot show: how fast the real chips are, how many pictures wait in the real decoder, and how many decoders the
-firmware gives. A real Pi Zero W played three cameras with the right colors on 2026-12-11. The README has its processor time,
+firmware gives. A real Pi Zero W played three cameras with the right colors on 2026-12-11. docs/raspberry-pi.md has its processor time,
 memory and decoder delay. How many decoders the firmware gives is still unchecked.
