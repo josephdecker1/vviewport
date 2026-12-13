@@ -1,0 +1,48 @@
+name: It works on my setup
+description: Tell me how vviewport did on your console, board and cameras, even when it all worked.
+labels: ["setup report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        vviewport has been tested against one console so far. Every report from another setup helps, good or bad.
+  - type: input
+    id: console
+    attributes:
+      label: Console and versions
+      description: Console model, UniFi OS version and Protect version.
+      placeholder: UNVR, UniFi OS x.y.z, Protect x.y.z
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: What vviewport runs on
+      description: Raspberry Pi model and OS, or Mac model and macOS version.
+    validations:
+      required: true
+  - type: textarea
+    id: cameras
+    attributes:
+      label: Cameras and layouts
+      description: Camera models, H.264 or H.265, and the layouts you tried.
+  - type: checkboxes
+    id: steps
+    attributes:
+      label: Test plan steps that worked
+      description: From the [test plan](https://github.com/josephdecker1/vviewport/blob/main/docs/test-plan.md).
+      options:
+        - label: "1. Service starts"
+        - label: "2. Discovery"
+        - label: "3. Protect sees it"
+        - label: "4. Adopt"
+        - label: "5. Live view"
+        - label: "6. Changes"
+        - label: "7. Restart"
+        - label: "8. Pi 3 load"
+        - label: "9. Remove"
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Stutter, delay, processor load, temperature, or anything that surprised you.

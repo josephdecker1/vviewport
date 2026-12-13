@@ -1,0 +1,61 @@
+name: Something does not work
+description: Adoption, video, a layout or the screen does not do what it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying vviewport. The [test plan](https://github.com/josephdecker1/vviewport/blob/main/docs/test-plan.md) walks through each step and says what to look for. It helps a lot to know which step went wrong.
+        For a security problem, please use the [security policy](https://github.com/josephdecker1/vviewport/security/policy) instead of an issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw on the screen or in Protect.
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: Test plan step that failed
+      options:
+        - "1. Service starts"
+        - "2. Discovery"
+        - "3. Protect sees it"
+        - "4. Adopt"
+        - "5. Live view"
+        - "6. Changes"
+        - "7. Restart"
+        - "8. Pi 3 load"
+        - "9. Remove"
+        - "Not sure, or not in the test plan"
+    validations:
+      required: true
+  - type: input
+    id: console
+    attributes:
+      label: Console and versions
+      description: Console model, UniFi OS version and Protect version.
+      placeholder: UDM Pro, UniFi OS x.y.z, Protect x.y.z
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: What vviewport runs on
+      description: Raspberry Pi model and OS, or Mac model and macOS version. Also the display backend if you changed it.
+      placeholder: Raspberry Pi Zero W, Raspberry Pi OS Lite Trixie 32-bit, kms
+    validations:
+      required: true
+  - type: textarea
+    id: cameras
+    attributes:
+      label: Cameras in the live view
+      description: Models, and whether each one sends H.264 or H.265.
+  - type: textarea
+    id: journal
+    attributes:
+      label: Journal
+      description: |
+        On a Pi: `journalctl -u vviewport -b --no-pager | tail -200`. It shows your console's name and IP. It does not show passwords or the adoption token.
+      render: text
